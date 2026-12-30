@@ -19,14 +19,14 @@ make snapshot-start  # Start headless with serial console
 
 Run `make help` for all commands.
 
-## Local E2E implementation (in progress)
+## Local E2E
 
-The default-backend host lifecycle is verified: fresh overlays boot/build/run,
-failure artifacts survive shutdown, an unavailable backend branch preserves exit
-128, and the frozen-image checksum remains unchanged. Test results are not yet
-stable; fixture startup and routing investigation remain separate work. The new
-local-bundle test delivery is now verified in a real guest; test determinism is
-still under investigation.
+The default-backend workflow is verified: local committed tests are delivered to
+fresh overlays, backend builds run, failure artifacts survive shutdown, an
+unavailable backend branch preserves exit 128, and the frozen-image checksum
+remains unchanged. At the same test commit, one fresh run passed all six scenarios
+and another passed five with the documented intermittent routing failure. This is
+not a consistently green suite; the routing assertion stays enabled.
 
 Tests live in this repository and run inside the guest, using Playwright Test,
 headless system Chromium, PipeWire, and independent `pactl` JSON assertions.
@@ -107,10 +107,11 @@ serial log, base-image hash/metadata, host-script hashes, the test bundle and it
 commit/ref/hash, and guest logs/reports under `guest/`. Collection or shutdown
 failure cannot produce a passing exit.
 
-The latest full runs report four passes and two failures, with varying failed
-scenarios. Do not assume every nonzero exit is a single known issue. Host lifecycle
-acceptance covered multiple fresh-overlay runs and the deliberately unavailable
-backend branch; it does not mean the browser suite is stable or passing.
+At test commit `f5fa617`, `host.vnLIYT` passed all six scenarios; the unchanged
+repeat `host.DkddSk` passed five and failed routing. Both guests stopped and their
+overlays were removed. The post-run golden-image checksum matched. Earlier
+fixture startup/volume failures were corrected, not skipped. Do not assume every
+nonzero exit is the documented issue; inspect the actual report and artifacts.
 
 ### Guest execution
 
@@ -164,8 +165,8 @@ left routing unchanged in observed runs; a name-only cause is unproven. Startup
 now declares output A at stream creation instead of repairing its route afterward;
 creation-time routing succeeded in two fresh local-bundle runs. Initial snapshots
 then exposed a 51% output baseline before UI actions, so output volume/mute setup
-now runs after both streams start and verifies 50%/unmuted. That correction still
-needs guest validation. See
+now runs after both streams start and verifies 50%/unmuted. Both corrected fixture
+baselines and volume isolation passed in two unchanged fresh-overlay runs. See
 [known E2E findings](docs/known-issues.md) for actual outcomes and policy evidence.
 Assertions remain enabled; application/audio-stack fixes are outside this task.
 

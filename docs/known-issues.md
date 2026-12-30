@@ -40,6 +40,8 @@ Numeric fixture initialization did not resolve the first-stream failure:
 | `host.kJwV8S` | 4 passed, 2 failed | First-stream baseline; UI routing. Volume check passed. |
 | `host.hXsU46` | 4 passed, 2 failed | Output volume 51% instead of 50%; UI routing. All fixture startups succeeded, using the local bundle. |
 | `host.DSa93x` | 5 passed, 1 failed | Output A already 51% in the initial snapshot, before browser actions. UI routing passed. |
+| `host.vnLIYT` | 6 passed | Corrected creation-time routing and post-stream volume baselines; test commit `f5fa617`. |
+| `host.DkddSk` | 5 passed, 1 failed | Same `f5fa617`; routing failed, while startup and volume checks passed again. |
 
 The name-vs-index comparison is one reproduction, not a proven name-only cause.
 Initial numeric moves can also leave the first stream on B.
@@ -57,7 +59,8 @@ successful routing.
 Fixture arrangement is separate from the behaviour under test: setup now declares
 output A in `paplay --device` at stream creation and independently verifies the
 route. It no longer relies on a post-creation move. All six fixture startups
-succeeded in `host.hXsU46`; repeated fresh-VM verification is still required.
+succeeded in `host.hXsU46` and subsequent fresh-overlay runs, including both
+`f5fa617` executions.
 
 Policy review of the installed WirePlumber version corrects the earlier unproven
 assumption that `--device` prevents movement: explicit node target properties
@@ -86,7 +89,15 @@ state is not established.
 Fixture setup now initializes and independently verifies output volumes/mute
 **after both playback streams have started**, rather than setting them before
 stream startup. Commands are issued once and state is polled; no retry-to-green,
-tolerance, or application change is introduced. Guest verification is pending.
+tolerance, or application change is introduced. Both corrected baselines and the
+application-volume isolation check passed in `host.vnLIYT` and `host.DkddSk`.
+
+In the failed routing repeat, initial/final snapshots keep App A (354) on A (337),
+not destination B (345). Browser logging captures the correct MoveSinkInput
+request and backend logging records matching arguments. Both guests shut down,
+owned overlays were removed, and the frozen-image checksum was unchanged. Two
+consecutive all-green runs have **not** been demonstrated; do not retry until green
+or describe the unresolved routing layer as an established application-only cause.
 
 Backend compatibility changes, upstream audio-stack fixes, and workarounds are
 out of scope. Continue image preparation and VM orchestration independently;

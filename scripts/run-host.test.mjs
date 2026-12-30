@@ -18,6 +18,22 @@ function fixture(t) {
   const base = join(home, 'prepared base.qcow2')
   writeFileSync(base, 'immutable base fixture')
   chmodSync(base, 0o444)
+  const gitEnv = {
+    ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_AUTHOR_NAME: 'E2E fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'E2E fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+  }
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: home, env: gitEnv, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    return result.stdout.trim()
+  }
+  mkdirSync(join(home, 'e2e'))
+  writeFileSync(join(home, 'e2e/input.txt'), 'committed test input')
+  git('init', '--initial-branch=master')
+  git('add', 'scripts', 'e2e')
+  git('commit', '-m', 'fixture scripts')
+  const commit = git('rev-parse', 'HEAD')
   const vm = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
   t.after(async () => {
     if (vm.exitCode === null && vm.signalCode === null) {
@@ -53,6 +69,7 @@ if [[ $1 == -G ]]; then
 fi
 case "${'${@: -1}'}" in
   true) exit 0 ;;
+  'mkdir -p pulse-e2e-incoming && mkdir -- '*) touch "$HOME/incoming-created" ;;
   'sudo -n poweroff')
     touch "$HOME/poweroff-requested"
     kill -TERM "$FIXTURE_VM_PID"
@@ -69,19 +86,26 @@ esac
 `,
     scp: `#!/usr/bin/env bash
 set -euo pipefail
-[[ ${'${SCP_STATUS:-0}'} == 0 ]] || exit "$SCP_STATUS"
-cp -r -- "$HOME/remote-artifacts" "${'${@: -1}'}"
+SOURCE=${'${@: -2:1}'}
+DESTINATION=${'${@: -1}'}
+if [[ $SOURCE == *:pulse-e2e-results/* ]]; then
+  [[ ${'${SCP_STATUS:-0}'} == 0 ]] || exit "$SCP_STATUS"
+  cp -r -- "$HOME/remote-artifacts" "$DESTINATION"
+else
+  [[ ${'${UPLOAD_STATUS:-0}'} == 0 ]] || exit "$UPLOAD_STATUS"
+  cp -- "$SOURCE" "$HOME/uploaded.bundle"
+fi
 `,
   }
   for (const [name, contents] of Object.entries(stubs)) {
     writeFileSync(join(home, 'bin', name), contents, { mode: 0o755 })
   }
   return {
-    home, base, vm,
+    home, base, vm, git, commit,
     run: (extra = [], env = {}) => new Promise((resolve, reject) => {
       const child = spawn('bash', [join(home, 'scripts/run-host.sh'), '--base-image', base, ...extra], {
         cwd: home,
-        env: { ...process.env, HOME: home, PATH: `${home}/bin:${process.env.PATH}`, FIXTURE_VM_PID: String(vm.pid), ...env },
+        env: { ...gitEnv, HOME: home, PATH: `${home}/bin:${process.env.PATH}`, FIXTURE_VM_PID: String(vm.pid), ...env },
         timeout: 15_000,
         killSignal: 'SIGKILL',
       })
@@ -98,8 +122,11 @@ cp -r -- "$HOME/remote-artifacts" "${'${@: -1}'}"
 }
 
 test('boots a fresh overlay, quotes branches, collects evidence, and stops its VM', nonRoot, async t => {
-  const { home, base, vm, run, artifacts } = fixture(t)
-  const result = await run(['--sandbox-branch', "feat/quote'branch", '--backend-branch', 'feat/backend', '--frontend-branch', 'feat/web'])
+  const { home, base, vm, git, commit, run, artifacts } = fixture(t)
+  git('branch', "feat/quote'branch")
+  writeFileSync(join(home, 'e2e/input.txt'), 'uncommitted test input')
+  git('add', 'e2e/input.txt')
+  const result = await run(['--sandbox-branch', "feat/quote'branch", '--backend-branch', "feat/back'end", '--frontend-branch', 'feat/web'])
   assert.equal(result.status, 0, result.output)
   const args = readFileSync(join(home, 'qemu-args'), 'utf8')
   assert.ok(args.includes('hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8449-:8448'))
@@ -108,8 +135,21 @@ test('boots a fresh overlay, quotes branches, collects evidence, and stops its V
   assert.ok(command.startsWith('bash -s -- '))
   const parsed = spawnSync('bash', ['-c', command.replace(/^bash -s -- /, "printf '%s\\n' ")], { encoding: 'utf8' })
   assert.equal(parsed.status, 0, parsed.stderr)
-  assert.deepEqual(parsed.stdout.trim().split('\n').slice(0, 4), ['--sandbox-branch', "feat/quote'branch", '--backend-branch', 'feat/backend'])
+  const remoteArgs = parsed.stdout.trim().split('\n')
+  assert.equal(remoteArgs[0], '--sandbox-bundle')
+  assert.match(remoteArgs[1], /^pulse-e2e-incoming\/host\.[A-Za-z0-9]+\/sandbox\.bundle$/)
+  assert.deepEqual(remoteArgs.slice(2, 6), ['--sandbox-commit', commit, '--backend-branch', "feat/back'end"])
   assert.match(parsed.stdout, /--frontend-branch\nfeat\/web/)
+  assert.equal(readFileSync(join(artifacts(), 'sandbox-commit.txt'), 'utf8').trim(), commit)
+  assert.equal(readFileSync(join(artifacts(), 'sandbox-branch.txt'), 'utf8').trim(), "feat/quote'branch")
+  assert.deepEqual(readFileSync(join(home, 'uploaded.bundle')), readFileSync(join(artifacts(), 'sandbox.bundle')))
+  assert.ok(existsSync(join(home, 'incoming-created')))
+  const unpacked = join(home, 'unpacked-bundle')
+  git('clone', '--no-checkout', join(home, 'uploaded.bundle'), unpacked)
+  const input = spawnSync('git', ['show', `${commit}:e2e/input.txt`], { cwd: unpacked, encoding: 'utf8' })
+  assert.equal(input.status, 0, input.stderr)
+  assert.equal(input.stdout, 'committed test input')
+  assert.equal(readFileSync(join(home, 'e2e/input.txt'), 'utf8'), 'uncommitted test input')
   assert.equal(readFileSync(join(artifacts(), 'guest/checkout.log'), 'utf8'), 'guest diagnostic\n')
   assert.ok(existsSync(join(home, 'poweroff-requested')))
   assert.equal(vm.signalCode, 'SIGTERM')
@@ -133,6 +173,24 @@ test('artifact collection failure cannot turn into a passing host run', nonRoot,
   assert.match(result.output, /Artifact collection failed/)
   assert.ok(existsSync(join(home, 'poweroff-requested')))
   assert.ok(existsSync(join(artifacts(), 'host.log')))
+})
+
+test('bundle upload failure stops the VM without running tests or collecting a nonexistent run', nonRoot, async t => {
+  const { run, home, artifacts } = fixture(t)
+  const result = await run([], { UPLOAD_STATUS: '17' })
+  assert.equal(result.status, 17, result.output)
+  assert.equal(existsSync(join(home, 'remote-command')), false)
+  assert.equal(existsSync(join(artifacts(), 'guest')), false)
+  assert.ok(existsSync(join(home, 'poweroff-requested')))
+  assert.equal(existsSync(join(artifacts(), 'overlay.qcow2')), false)
+})
+
+test('an unavailable local test ref fails before QEMU starts', nonRoot, async t => {
+  const { run, home } = fixture(t)
+  const result = await run(['--sandbox-branch', 'missing-local-test-branch'])
+  assert.equal(result.status, 128, result.output)
+  assert.equal(existsSync(join(home, 'qemu-args')), false)
+  assert.equal(existsSync(join(home, 'remote-command')), false)
 })
 
 test('refuses occupied ports before launching QEMU or sending guest commands', nonRoot, async t => {

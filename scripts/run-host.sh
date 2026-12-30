@@ -3,7 +3,7 @@
 set -euo pipefail
 
 BASE_IMAGE=
-SANDBOX_BRANCH=master
+SANDBOX_BRANCH=HEAD
 BACKEND_BRANCH=master
 FRONTEND_BRANCH=
 SSH_HOST=pulse-remote-vm
@@ -16,12 +16,12 @@ show_help() {
 	cat <<EOF
 Usage: ${0##*/} [OPTIONS]
 
-Run the GitHub E2E suite in a fresh local QEMU/KVM overlay, collect artifacts,
+Run local committed E2E tests in a fresh QEMU/KVM overlay, collect artifacts,
 then stop the owned VM. Never boots or writes directly to the golden image.
 
 Options:
   --base-image FILE       Read-only prepared image (default: repo/arch-e2e-base.qcow2)
-  --sandbox-branch NAME   Test/script branch (default: master)
+  --sandbox-branch NAME   Local test branch or HEAD (default: HEAD)
   --backend-branch NAME   Backend branch (default: master)
   --frontend-branch NAME  Build this frontend branch instead of bundled assets
   -h, --help              Show this help
@@ -30,7 +30,9 @@ Uses SSH alias pulse-remote-vm: pr@localhost:2222, with an existing trusted
 host key and noninteractive identity. Ports 2222 and 8449 must be unused.
 Artifacts persist under repo/guest-artifacts/host.*/. The disposable overlay
 is removed only after the owned VM stops. Relative image paths use the caller's
-directory. Boot readiness is bounded to 90 seconds; guest execution to 20 minutes.
+directory. Uncommitted test changes are excluded; no test-source push is needed.
+Backend/frontend branches still come from GitHub. Boot readiness is bounded to
+90 seconds; guest execution to 20 minutes.
 EOF
 }
 
@@ -111,7 +113,7 @@ cleanup() {
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 BASE_IMAGE=${BASE_IMAGE:-$ROOT/arch-e2e-base.qcow2}
-for TOOL in qemu-system-x86_64 qemu-img ssh scp ss flock timeout sha256sum; do
+for TOOL in git qemu-system-x86_64 qemu-img ssh scp ss flock timeout sha256sum; do
 	command -v "$TOOL" >/dev/null || { printf 'Missing prerequisite: %s\n' "$TOOL" >&2; exit 1; }
 done
 BASE_IMAGE=$(realpath -e -- "$BASE_IMAGE")
@@ -144,6 +146,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 exec > >(tee "$RUN_DIR/host.log") 2>&1
 printf 'Artifacts: %s\n' "$RUN_DIR"
+SANDBOX_COMMIT=$(cd -- "$ROOT" && git rev-parse --verify --end-of-options "$SANDBOX_BRANCH^{commit}")
+(cd -- "$ROOT" && git bundle create "$RUN_DIR/sandbox.bundle" "$SANDBOX_BRANCH")
+printf '%s\n' "$SANDBOX_COMMIT" > "$RUN_DIR/sandbox-commit.txt"
+printf '%s\n' "$SANDBOX_BRANCH" > "$RUN_DIR/sandbox-branch.txt"
+sha256sum "$RUN_DIR/sandbox.bundle" > "$RUN_DIR/sandbox-bundle.sha256"
+printf 'Local sandbox input: %s at %s\n' "$SANDBOX_BRANCH" "$SANDBOX_COMMIT"
 qemu-img info --backing-chain "$BASE_IMAGE" > "$RUN_DIR/base-image.txt"
 sha256sum "$BASE_IMAGE" > "$RUN_DIR/base-image.sha256"
 sha256sum "$SCRIPT_DIR/run-host.sh" "$SCRIPT_DIR/run-checkout.sh" > "$RUN_DIR/host-scripts.sha256"
@@ -173,8 +181,12 @@ if ! vm_running; then
 	exit 1
 fi
 BOOT_READY=true
-REMOTE_ARGS=(--sandbox-branch "$SANDBOX_BRANCH" --backend-branch "$BACKEND_BRANCH"
-	--output-dir "pulse-e2e-results/$RUN_ID")
+INCOMING_DIR="pulse-e2e-incoming/$RUN_ID"
+printf -v INCOMING_COMMAND 'mkdir -p pulse-e2e-incoming && mkdir -- %q' "$INCOMING_DIR"
+timeout 10s ssh "${SSH_OPTIONS[@]}" "$SSH_HOST" "$INCOMING_COMMAND"
+timeout 120s scp "${SSH_OPTIONS[@]}" "$RUN_DIR/sandbox.bundle" "$SSH_HOST:$INCOMING_DIR/sandbox.bundle"
+REMOTE_ARGS=(--sandbox-bundle "$INCOMING_DIR/sandbox.bundle" --sandbox-commit "$SANDBOX_COMMIT"
+	--backend-branch "$BACKEND_BRANCH" --output-dir "pulse-e2e-results/$RUN_ID")
 [[ -z $FRONTEND_BRANCH ]] || REMOTE_ARGS+=(--frontend-branch "$FRONTEND_BRANCH")
 # Quote arguments for the guest's Bash login shell, never eval them locally.
 printf -v REMOTE_COMMAND '%q ' "${REMOTE_ARGS[@]}"

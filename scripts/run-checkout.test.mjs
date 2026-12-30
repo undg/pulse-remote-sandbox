@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
@@ -12,89 +12,102 @@ const script = fileURLToPath(new URL('./run-checkout.sh', import.meta.url))
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'pulse-checkout-test-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const remote = join(home, 'remote')
+  const source = join(home, 'source')
   const bin = join(home, 'bin')
-  mkdirSync(join(remote, 'scripts'), { recursive: true })
+  const temporary = join(home, 'temporary')
+  const bundle = join(home, 'committed tests.bundle')
+  mkdirSync(join(source, 'scripts'), { recursive: true })
+  mkdirSync(join(source, 'e2e'))
   mkdirSync(bin)
-  for (const name of ['package.json', 'package-lock.json']) writeFileSync(join(remote, name), '{}\n')
-  writeFileSync(join(remote, 'scripts/run-guest.sh'), `#!/usr/bin/env bash
+  mkdirSync(temporary)
+  const env = {
+    ...process.env, HOME: home, TMPDIR: temporary, PATH: `${bin}:${process.env.PATH}`,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_AUTHOR_NAME: 'E2E fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'E2E fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+  }
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: source, env, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    return result.stdout.trim()
+  }
+  for (const name of ['package.json', 'package-lock.json']) writeFileSync(join(source, name), '{}\n')
+  writeFileSync(join(source, 'e2e/input.txt'), 'committed test input')
+  writeFileSync(join(source, 'scripts/run-guest.sh'), `#!/usr/bin/env bash
 set -euo pipefail
 [[ -L node_modules && -f node_modules/@playwright/test/cli.js ]]
 printf '%s\\n' "$@" > "$HOME/guest-args"
 printf '%s\\n' "$PWD" > "$HOME/checkout-path"
+cp e2e/input.txt "$HOME/test-input-used"
 exit "${'${GUEST_STATUS:-0}'}"
 `)
-  writeFileSync(join(bin, 'git'), `#!/usr/bin/env bash
-set -euo pipefail
-case $1 in
-  clone)
-    printf '%s\\n' "$@" > "$HOME/git-args"
-    printf '%s\\n' "${'${@: -1}'}" > "$HOME/clone-path"
-    [[ ${'${CLONE_STATUS:-0}'} == 0 ]] || exit "$CLONE_STATUS"
-    cp -r -- "$HOME/remote" "${'${@: -1}'}"
-    ;;
-  rev-parse) printf 'fixture-commit\\n' ;;
-  *) exit 99 ;;
-esac
-`)
-  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\nprintf attempted > "$HOME/install-attempt"\nexit 99\n')
-  chmodSync(join(bin, 'git'), 0o755)
-  chmodSync(join(bin, 'npm'), 0o755)
+  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\nprintf attempted > "$HOME/install-attempt"\nexit 99\n', { mode: 0o755 })
+  git('init', '--initial-branch=master')
+  let commit
+  const rebundle = () => {
+    git('add', '.')
+    git('commit', '-m', 'fixture inputs')
+    commit = git('rev-parse', 'HEAD')
+    git('bundle', 'create', bundle, 'HEAD')
+  }
+  rebundle()
   const hash = text => createHash('sha256').update(text).digest('hex')
   const key = hash(['package.json', 'package-lock.json']
-    .map(name => `${hash(readFileSync(join(remote, name)))}  ${name}\n`).join(''))
+    .map(name => `${hash(readFileSync(join(source, name)))}  ${name}\n`).join(''))
   const cache = join(home, '.local/share/pulse-remote-e2e', key)
   mkdirSync(join(cache, 'node_modules/@playwright/test'), { recursive: true })
   writeFileSync(join(cache, 'node_modules/@playwright/test/cli.js'), '')
   writeFileSync(join(cache, 'image-versions.txt'), 'fixture image versions\n')
   writeFileSync(join(cache, 'ready'), '')
   return {
-    home, cache, remote,
-    run: (args = [], env = {}) => spawnSync('bash', [script, ...args], {
-      cwd: home,
-      encoding: 'utf8',
-      env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, ...env },
-      timeout: 10_000,
+    home, cache, source, bundle, temporary, rebundle,
+    get commit() { return commit },
+    run: (args = [], overrides = {}) => spawnSync('bash', [script,
+      '--sandbox-bundle', bundle, '--sandbox-commit', commit, ...args], {
+      cwd: home, encoding: 'utf8', env: { ...env, ...overrides }, timeout: 10_000,
     }),
   }
 }
 
 const nonRoot = { skip: process.getuid?.() === 0 ? 'Guest runners require a non-root user' : false }
 
-test('uses prepared dependencies, forwards branches, and removes only its checkout', nonRoot, t => {
-  const { home, run } = fixture(t)
+test('uses the exact committed bundle, excludes dirty files, and reuses prepared dependencies', nonRoot, t => {
+  const context = fixture(t)
+  const { home, source, temporary, run } = context
+  writeFileSync(join(source, 'e2e/input.txt'), 'uncommitted change')
   const output = join(home, 'results with spaces')
-  const result = run(['--frontend-branch', 'feat/web', '--output-dir', output,
-    '--sandbox-branch', 'feat/tests', '--backend-branch', 'feat/backend'])
+  const result = run(['--frontend-branch', 'feat/web', '--output-dir', output, '--backend-branch', 'feat/backend'])
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.deepEqual(readFileSync(join(home, 'guest-args'), 'utf8').trim().split('\n'), [
     '--backend-branch', 'feat/backend', '--output-dir', `${output}/guest`, '--frontend-branch', 'feat/web',
   ])
-  assert.ok(readFileSync(join(home, 'git-args'), 'utf8').includes('\nfeat/tests\n'))
-  assert.equal(existsSync(readFileSync(join(home, 'checkout-path'), 'utf8').trim()), false)
+  assert.equal(readFileSync(join(home, 'test-input-used'), 'utf8'), 'committed test input')
+  assert.equal(readFileSync(join(output, 'sandbox-commit.txt'), 'utf8').trim(), context.commit)
+  assert.deepEqual(readdirSync(temporary), [])
   assert.equal(existsSync(join(home, 'install-attempt')), false)
   assert.equal(readFileSync(join(output, 'image-versions.txt'), 'utf8'), 'fixture image versions\n')
-  assert.ok(existsSync(join(home, 'remote/package.json')))
+  assert.equal(readFileSync(join(source, 'e2e/input.txt'), 'utf8'), 'uncommitted change')
 })
 
-test('preserves the guest failure status and logs while cleaning its checkout', nonRoot, t => {
-  const { home, run } = fixture(t)
+test('preserves guest failure status and logs while cleaning its checkout', nonRoot, t => {
+  const { home, temporary, run } = fixture(t)
   const output = join(home, 'failed-run')
   const result = run(['--output-dir', output], { GUEST_STATUS: '7' })
   assert.equal(result.status, 7, result.stdout + result.stderr)
   assert.match(readFileSync(join(output, 'checkout.log'), 'utf8'), /exit status: 7/)
-  assert.equal(existsSync(readFileSync(join(home, 'checkout-path'), 'utf8').trim()), false)
+  assert.deepEqual(readdirSync(temporary), [])
 })
 
-test('rejects a changed dependency manifest rather than installing at runtime', nonRoot, t => {
-  const { home, remote, run } = fixture(t)
-  writeFileSync(join(remote, 'package-lock.json'), '{"changed":true}\n')
+test('rejects changed committed dependencies rather than installing at runtime', nonRoot, t => {
+  const { home, source, temporary, rebundle, run } = fixture(t)
+  writeFileSync(join(source, 'package-lock.json'), '{"changed":true}\n')
+  rebundle()
   const result = run(['--output-dir', 'missing-cache'])
   assert.equal(result.status, 1, result.stdout + result.stderr)
   assert.match(result.stdout, /Missing prepared dependencies/)
   assert.equal(existsSync(join(home, 'install-attempt')), false)
   assert.equal(existsSync(join(home, 'guest-args')), false)
-  assert.equal(existsSync(dirname(readFileSync(join(home, 'clone-path'), 'utf8').trim())), false)
+  assert.deepEqual(readdirSync(temporary), [])
 })
 
 test('rejects dependencies that have not passed image preparation', nonRoot, t => {
@@ -113,15 +126,25 @@ test('never overwrites an existing artifact directory', nonRoot, t => {
   const result = run(['--output-dir', output])
   assert.notEqual(result.status, 0)
   assert.equal(readFileSync(join(output, 'checkout.log'), 'utf8'), 'keep this log')
-  assert.equal(existsSync(join(home, 'git-args')), false)
+  assert.equal(existsSync(join(home, 'guest-args')), false)
 })
 
-test('keeps clone failure evidence and removes the private work directory', nonRoot, t => {
-  const { home, run } = fixture(t)
-  const result = run(['--output-dir', 'clone-failure'], { CLONE_STATUS: '23' })
-  assert.equal(result.status, 23, result.stdout + result.stderr)
-  assert.match(readFileSync(join(home, 'clone-failure/checkout.log'), 'utf8'), /exit status: 23/)
-  assert.equal(existsSync(dirname(readFileSync(join(home, 'clone-path'), 'utf8').trim())), false)
+test('rejects a commit absent from the bundle before guest execution', nonRoot, t => {
+  const { home, temporary, run } = fixture(t)
+  const result = run(['--output-dir', 'wrong-commit', '--sandbox-commit', '0'.repeat(40)])
+  assert.equal(result.status, 128, result.stdout + result.stderr)
+  assert.equal(existsSync(join(home, 'guest-args')), false)
+  assert.match(readFileSync(join(home, 'wrong-commit/checkout.log'), 'utf8'), /exit status: 128/)
+  assert.deepEqual(readdirSync(temporary), [])
+})
+
+test('corrupt bundle failure retains evidence and removes its private checkout', nonRoot, t => {
+  const { home, bundle, temporary, run } = fixture(t)
+  writeFileSync(bundle, 'not a Git bundle')
+  const result = run(['--output-dir', 'corrupt-bundle'])
+  assert.equal(result.status, 128, result.stdout + result.stderr)
+  assert.match(readFileSync(join(home, 'corrupt-bundle/checkout.log'), 'utf8'), /exit status: 128/)
+  assert.deepEqual(readdirSync(temporary), [])
 })
 
 test('help and malformed arguments do not start a checkout', t => {
@@ -131,9 +154,9 @@ test('help and malformed arguments do not start a checkout', t => {
     assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.match(result.stdout, /Usage:/)
   }
-  for (const args of [['--output-dir'], ['--output-dir', ''], ['--output-dir', '--help'], ['--unknown']]) {
+  for (const args of [['--output-dir'], ['--output-dir', ''], ['--sandbox-bundle', '--help'], ['--unknown']]) {
     const result = run(args)
     assert.equal(result.status, 2, result.stdout + result.stderr)
   }
-  assert.equal(existsSync(join(home, 'git-args')), false)
+  assert.equal(existsSync(join(home, 'guest-args')), false)
 })

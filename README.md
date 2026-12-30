@@ -24,7 +24,8 @@ Run `make help` for all commands.
 The default-backend host lifecycle is verified: fresh overlays boot/build/run,
 failure artifacts survive shutdown, an unavailable backend branch preserves exit
 128, and the frozen-image checksum remains unchanged. Test results are not yet
-stable; fixture startup and routing investigation remain separate work.
+stable; fixture startup and routing investigation remain separate work. The new
+local-bundle test delivery still needs real guest validation.
 
 Tests live in this repository and run inside the guest, using Playwright Test,
 headless system Chromium, PipeWire, and independent `pactl` JSON assertions.
@@ -65,15 +66,22 @@ succeeds; do not replace or delete the previous images.
 
 ### Run from the host
 
-Requires Linux/KVM, QEMU, `qemu-img`, OpenSSH, coreutils, iproute2 (`ss`), and
+Requires Linux/KVM, Git, QEMU, `qemu-img`, OpenSSH, coreutils, iproute2 (`ss`), and
 util-linux (`flock`). Run as the normal image owner. Configure the existing
 `pulse-remote-vm` SSH alias for `pr@localhost:2222`, an installed identity, and a
 trusted guest host key. Keep that key in the prepared image; do not disable host
-verification for disposable overlays. Publish the selected sandbox branch first.
+verification for disposable overlays. Commit test changes locally; no sandbox
+push is required.
 
 ```bash
-bash scripts/run-host.sh --sandbox-branch master --backend-branch master
+bash scripts/run-host.sh --backend-branch master
 ```
+
+Tests come from local `HEAD` by default. `--sandbox-branch NAME` selects a local
+branch instead, not a GitHub branch. A self-contained Git bundle transfers the
+committed test tree and history, excluding uncommitted/untracked test changes.
+The guest checks out and verifies the exact requested commit. Host/bootstrap
+scripts are executed from the local working tree and their hashes are recorded.
 
 `--frontend-branch NAME` selects a frontend override. `--base-image FILE` chooses
 a different read-only candidate; relative paths resolve from the caller's working
@@ -81,8 +89,10 @@ directory. No other VM may occupy ports 2222 or 8449.
 
 The runner creates a unique overlay, starts headless QEMU with one NIC and
 localhost-only forwards, and waits for SSH readiness (bounded to 90 seconds).
-It sends the checkout bootstrap over SSH; the selected test revision is fetched
-from GitHub. Guest work is bounded to 20 minutes, without suite retries.
+It uploads the bundle into a newly created guest staging directory and sends the
+checkout bootstrap over SSH. Test delivery does not contact GitHub; backend and
+optional frontend branches still come from GitHub. Guest work is bounded to 20
+minutes, without suite retries.
 
 On success or failure it collects the exact guest run's artifacts, requests a
 clean shutdown, and removes only its owned overlay after QEMU stops. Failed
@@ -92,47 +102,43 @@ forwarding is used. Occupied ports or failed QEMU startup never trigger guest
 bootstrap or shutdown commands against an existing VM.
 
 Artifacts remain under `guest-artifacts/host.*/`: `host.log`, SSH readiness log,
-serial log, base-image hash/metadata, host-script hashes, and guest logs/reports
-under `guest/`. Collection or shutdown failure cannot produce a passing exit.
+serial log, base-image hash/metadata, host-script hashes, the test bundle and its
+commit/ref/hash, and guest logs/reports under `guest/`. Collection or shutdown
+failure cannot produce a passing exit.
 
 The latest full runs report four passes and two failures, with varying failed
 scenarios. Do not assume every nonzero exit is a single known issue. Host lifecycle
 acceptance covered multiple fresh-overlay runs and the deliberately unavailable
 backend branch; it does not mean the browser suite is stable or passing.
 
-### Run inside the prepared guest
+### Guest execution
 
-From this repository, run:
-
-```bash
-bash scripts/run-checkout.sh --sandbox-branch master --backend-branch master
-```
-
-The sandbox branch must be pushed and contain the runner. Each invocation fetches
-a private test checkout, checks for its exact prepared dependency cache, and links
-that cache without installing E2E packages. Missing or changed dependencies fail
-with an image-preparation error rather than downloading at runtime. Sandbox
-checkout/build failures retain `checkout.log` and the resolved test commit when
+The host invokes `scripts/run-checkout.sh` with `--sandbox-bundle FILE` and a full
+`--sandbox-commit SHA`. It clones only that local bundle into a private checkout,
+checks for the exact prepared dependency cache, and links it without installing
+E2E packages. Missing/changed dependencies fail with an image-preparation error;
+a missing bundle commit fails instead of substituting another test revision.
+Checkout/build failures retain `checkout.log` and the resolved test commit when
 available. `--output-dir DIR` requires a new directory and preserves existing runs.
 
 For development in an already prepared checkout, `bash scripts/run-guest.sh`
-runs that checkout directly instead of fetching tests.
+runs that checkout directly instead of receiving a bundle.
 
 To test a frontend branch instead of the backend's bundled web assets:
 
 ```bash
-bash scripts/run-checkout.sh --sandbox-branch my-test-branch --backend-branch my-backend-branch --frontend-branch my-web-branch
+bash scripts/run-host.sh --sandbox-branch my-local-test-branch --backend-branch my-backend-branch --frontend-branch my-web-branch
 ```
 
-The runner fetches branches from the `undg` GitHub repositories, records resolved
+The backend/frontend runner fetches branches from `undg` GitHub repositories, records resolved
 commits, builds the backend, and runs tests serially. Frontend overrides replace
 bundled assets before compilation; they never invoke `make pull/web` or commit
 changes. Frontend dependencies are installed from that branch's lockfile when an
 override is selected. System packages and browser binaries are not downloaded by
 the runner. Fresh test checkouts reuse the image's prepared E2E dependencies;
 changing the manifest or lockfile requires preparing the new cache before freezing
-an updated image. Fresh GitHub checkout execution is verified for the default
-backend; the optional frontend override still needs runtime validation.
+an updated image. Default backend GitHub checkout execution is verified; the
+optional frontend override still needs runtime validation.
 
 Each invocation creates private source checkouts and removes only those checkouts
 on exit. Logs and test artifacts remain under `~/pulse-e2e-results/run.*/` (the
@@ -161,5 +167,7 @@ Assertions remain enabled; application/audio-stack fixes are outside this task.
 Agent-side checks: `npm run test:scripts`, `npm run check:types`,
 `npm run test:e2e -- --list`, and Bash syntax checks on each script individually.
 The script tests exercise cache/checkout lifecycle, image-publication safety,
-port ownership, status propagation, and artifact/shutdown handling using stubs.
-They do not prove actual image conversion, KVM boot, or fresh GitHub integration.
+port ownership, status propagation, and artifact/shutdown handling. Git bundle
+creation/cloning, committed-input exclusion, and commit checks use real Git;
+audio/QEMU/SSH boundaries use stubs. These checks do not prove actual image
+conversion, KVM boot, or live guest bundle delivery.

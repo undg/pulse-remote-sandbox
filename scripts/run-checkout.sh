@@ -2,7 +2,8 @@
 
 set -euo pipefail
 
-SANDBOX_BRANCH=master
+SANDBOX_BUNDLE=
+SANDBOX_COMMIT=
 BACKEND_BRANCH=master
 FRONTEND_BRANCH=
 OUTPUT_DIR=
@@ -11,12 +12,13 @@ show_help() {
 	cat <<EOF
 Usage: ${0##*/} [OPTIONS]
 
-Fetch tests from GitHub and run them with dependencies baked into the guest image.
+Run a host-provided Git bundle with dependencies baked into the guest image.
 No E2E dependency installation, browser download, or system upgrade occurs here.
 An optional frontend override still installs that branch's locked dependencies.
 
 Options:
-  --sandbox-branch NAME   Test/script branch (default: master)
+  --sandbox-bundle FILE   Local Git bundle supplied by the host (required)
+  --sandbox-commit SHA    Exact committed test revision (required, full SHA)
   --backend-branch NAME   Backend branch (default: master)
   --frontend-branch NAME  Build this frontend branch instead of bundled assets
   --output-dir DIR       New artifact directory (default: ~/pulse-e2e-results/run.*)
@@ -36,7 +38,8 @@ require_value() {
 
 while [[ $# -gt 0 ]]; do
 	case $1 in
-		--sandbox-branch) require_value "$@"; SANDBOX_BRANCH=$2; shift 2 ;;
+		--sandbox-bundle) require_value "$@"; SANDBOX_BUNDLE=$2; shift 2 ;;
+		--sandbox-commit) require_value "$@"; SANDBOX_COMMIT=$2; shift 2 ;;
 		--backend-branch) require_value "$@"; BACKEND_BRANCH=$2; shift 2 ;;
 		--frontend-branch) require_value "$@"; FRONTEND_BRANCH=$2; shift 2 ;;
 		--output-dir) require_value "$@"; OUTPUT_DIR=$2; shift 2 ;;
@@ -57,6 +60,11 @@ if [[ $EUID -eq 0 ]]; then
 	printf 'Run as the normal guest test user, not root.\n' >&2
 	exit 1
 fi
+if [[ ! -f $SANDBOX_BUNDLE || ! $SANDBOX_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+	printf 'Provide --sandbox-bundle FILE and --sandbox-commit with its full commit SHA.\n' >&2
+	exit 2
+fi
+SANDBOX_BUNDLE=$(realpath -e -- "$SANDBOX_BUNDLE")
 if [[ -n $OUTPUT_DIR ]]; then
 	mkdir -p -- "$(dirname -- "$OUTPUT_DIR")"
 	# Refuse an existing directory, including an existing run's artifacts.
@@ -72,11 +80,18 @@ trap 'exit 143' TERM
 exec > >(tee "$OUTPUT_DIR/checkout.log") 2>&1
 printf 'Artifacts: %s\n' "$OUTPUT_DIR"
 WORK_DIR=$(mktemp -d)
-git clone --single-branch --branch "$SANDBOX_BRANCH" -- \
-	https://github.com/undg/pulse-remote-sandbox.git "$WORK_DIR/sandbox"
+git clone --no-checkout -- "$SANDBOX_BUNDLE" "$WORK_DIR/sandbox"
 cd -- "$WORK_DIR/sandbox"
-git rev-parse HEAD > "$OUTPUT_DIR/sandbox-commit.txt"
-printf '%s\n' "$SANDBOX_BRANCH" > "$OUTPUT_DIR/sandbox-branch.txt"
+git checkout --detach "$SANDBOX_COMMIT"
+CHECKED_OUT_COMMIT=$(git rev-parse HEAD)
+if [[ $CHECKED_OUT_COMMIT != "$SANDBOX_COMMIT" ]]; then
+	printf 'Bundle checkout does not match requested commit %s.\n' "$SANDBOX_COMMIT" >&2
+	exit 1
+fi
+printf '%s\n' "$CHECKED_OUT_COMMIT" > "$OUTPUT_DIR/sandbox-commit.txt"
+printf 'Local host-provided Git bundle\n' > "$OUTPUT_DIR/sandbox-source.txt"
+sha256sum "$SANDBOX_BUNDLE" > "$OUTPUT_DIR/sandbox-bundle.sha256"
+printf 'Sandbox commit: %s\n' "$(< "$OUTPUT_DIR/sandbox-commit.txt")"
 CACHE_KEY=$(sha256sum package.json package-lock.json | sha256sum | cut -d ' ' -f 1)
 CACHE_DIR="$HOME/.local/share/pulse-remote-e2e/$CACHE_KEY"
 if [[ ! -f $CACHE_DIR/ready || ! -f $CACHE_DIR/node_modules/@playwright/test/cli.js ]]; then

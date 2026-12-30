@@ -76,8 +76,10 @@ export class AudioFixture {
 
   async start(name: string) {
     if (this.players.has(name)) throw new Error(`Player already exists: ${name}`)
+    const initialOutput = await this.sink(this.outputA.name)
     const process = spawn('paplay', [
       '--raw', '--channels=2', '--format=s16le', '--rate=48000',
+      `--device=${initialOutput.name}`,
       `--client-name=${name}`,
       `--stream-name=${name}`, '/dev/zero',
     ], { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -92,10 +94,8 @@ export class AudioFixture {
       return (await streams()).some(stream => stream.properties['application.name'] === name)
     }, { message: `Playback stream appears: ${name}` }).toBe(true)
     const stream = await this.stream(name)
-    // Do not pin paplay with --device/target.object: fixtures must remain movable.
-    const initialOutput = await this.sink(this.outputA.name)
-    // Establish fixture state independently of the name-based UI routing under test.
-    await pactl('move-sink-input', String(stream.index), String(initialOutput.index))
+    // Choose the initial target at creation, before default/restored routing.
+    // WirePlumber move metadata can override it; node.dont-move is not enabled.
     await expect.poll(async () => (await this.stream(name)).sink, {
       message: `Playback starts on output A: ${name}`,
     }).toBe(initialOutput.index)

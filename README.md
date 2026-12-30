@@ -21,9 +21,10 @@ Run `make help` for all commands.
 
 ## Local E2E implementation (in progress)
 
-The first real host run booted a fresh overlay, built the backend, collected
-failure artifacts, and stopped the VM. It exposed a fixture-baseline issue;
-its correction, repeatability, and remaining failure paths still need acceptance.
+The default-backend host lifecycle is verified: fresh overlays boot/build/run,
+failure artifacts survive shutdown, an unavailable backend branch preserves exit
+128, and the frozen-image checksum remains unchanged. Test results are not yet
+stable; fixture startup and routing investigation remain separate work.
 
 Tests live in this repository and run inside the guest, using Playwright Test,
 headless system Chromium, PipeWire, and independent `pactl` JSON assertions.
@@ -39,8 +40,8 @@ manifest and lockfile. Preparation checks the shell runner, types, test discover
 and sandboxed Chromium from a disposable checkout linked to that cache. It records
 installed package versions; it does not run another system upgrade.
 
-The current setup is being validated in an existing overlay first; these scripts
-do not modify, replace, or freeze disk images.
+Prepare and validate dependencies in a writable maintenance overlay first. These
+two preparation scripts do not modify, replace, or freeze disk images.
 
 Keep SSH and backend host forwards bound to localhost. The agent does not connect
 to the guest; the user runs host/guest commands and returns diagnostics.
@@ -94,12 +95,10 @@ Artifacts remain under `guest-artifacts/host.*/`: `host.log`, SSH readiness log,
 serial log, base-image hash/metadata, host-script hashes, and guest logs/reports
 under `guest/`. Collection or shutdown failure cannot produce a passing exit.
 
-The current routing issue still produces a genuine failing test and nonzero
-exit. After the fixture correction, the expected report is five passes and one
-routing failure, pending a fresh-VM rerun. Confirm actual counts, artifacts, and
-VM shutdown; do not assume every nonzero exit is the known issue.
-Acceptance requires two fresh-overlay runs and a missing-prerequisite failure
-check. Those real-host checks are still pending.
+The latest full runs report four passes and two failures, with varying failed
+scenarios. Do not assume every nonzero exit is a single known issue. Host lifecycle
+acceptance covered multiple fresh-overlay runs and the deliberately unavailable
+backend branch; it does not mean the browser suite is stable or passing.
 
 ### Run inside the prepared guest
 
@@ -132,8 +131,8 @@ changes. Frontend dependencies are installed from that branch's lockfile when an
 override is selected. System packages and browser binaries are not downloaded by
 the runner. Fresh test checkouts reuse the image's prepared E2E dependencies;
 changing the manifest or lockfile requires preparing the new cache before freezing
-an updated image. Real GitHub fresh-checkout execution still requires guest
-validation after publishing these scripts.
+an updated image. Fresh GitHub checkout execution is verified for the default
+backend; the optional frontend override still needs runtime validation.
 
 Each invocation creates private source checkouts and removes only those checkouts
 on exit. Logs and test artifacts remain under `~/pulse-e2e-results/run.*/` (the
@@ -152,13 +151,12 @@ E2E sink causes failure instead of silently taking ownership of another run.
 
 The six smoke scenarios cover initial devices/applications, output volume/mute,
 application volume/mute isolation, drag-and-drop routing, external state updates,
-and playback lifecycle. The earlier overlay run reported five passes and one
-routing failure; the first fresh-overlay run exposed three additional setup
-failures. Fixture baseline correction is awaiting a fresh-VM rerun.
-See [known E2E findings](docs/known-issues.md): direct movement by
-sink name also fails in this guest, while numeric movement succeeds. The assertion
-remains enabled; application/audio-stack fixes are outside this task. Full host
-lifecycle automation is authored but still requires real-host verification.
+and playback lifecycle. Both initial numeric moves and UI name-based moves have
+left routing unchanged in observed runs; a name-only cause is unproven. Startup
+now declares output A at stream creation instead of repairing its route afterward;
+that fixture correction is awaiting guest validation. See
+[known E2E findings](docs/known-issues.md) for actual outcomes and policy evidence.
+Assertions remain enabled; application/audio-stack fixes are outside this task.
 
 Agent-side checks: `npm run test:scripts`, `npm run check:types`,
 `npm run test:e2e -- --list`, and Bash syntax checks on each script individually.

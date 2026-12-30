@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { AudioFixture } from '../e2e/audio.ts'
 
-test('fixture starts on A even when playback defaults to B and name-based movement is ineffective', { timeout: 15_000 }, async t => {
+test('fixture declares A at creation instead of repairing a restored B route afterward', { timeout: 15_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'pulse-audio-fixture-'))
   const bin = join(directory, 'bin')
   const stateFile = join(directory, 'state.json')
@@ -25,7 +25,8 @@ const save = state => {
 ${stateHelpers}
 const name = process.argv.find(arg => arg.startsWith('--client-name=')).slice('--client-name='.length)
 process.on('SIGTERM', () => { save({ streams: [] }); process.exit(0) })
-save({ streams: [{ index: 73, sink: 63, properties: { 'application.name': name } }] })
+const sink = process.argv.includes('--device=e2e-output-a') ? 53 : 63
+save({ streams: [{ index: 73, sink, properties: { 'application.name': name } }] })
 setInterval(() => {}, 1000)
 `, { mode: 0o755 })
   writeFileSync(join(bin, 'pactl'), `#!/usr/bin/env node
@@ -38,8 +39,7 @@ if (args[0] === '--format=json' && args[1] === 'list') {
     : read().streams
   console.log(JSON.stringify(result))
 } else if (args[0] === 'move-sink-input') {
-  // Match the observed boundary: names return success without changing routing.
-  if (args[2] === '53') save({ streams: read().streams.map(stream => ({ ...stream, sink: 53 })) })
+  // Early moves can return success without changing routing, even by index.
 } else if (!['set-sink-input-volume', 'set-sink-input-mute'].includes(args[0])) {
   process.exit(99)
 }
@@ -62,5 +62,5 @@ if (args[0] === '--format=json' && args[1] === 'list') {
   assert.equal((await audio.stream(audio.appA)).sink, 53)
   const moves = readFileSync(commandsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(args => args[0] === 'move-sink-input')
-  assert.deepEqual(moves, [['move-sink-input', '73', '53']])
+  assert.deepEqual(moves, [])
 })

@@ -1,6 +1,6 @@
 # Known E2E findings
 
-## Playback movement by sink name does not change the route
+## Playback routing can remain unchanged
 
 **Status:** documented; application/audio-stack fixes are outside this testing-infrastructure task.
 
@@ -30,24 +30,41 @@ The first fresh-overlay host run (`host.J7mVR4`) reported two passes and four
 failures. Three failures occurred before the test actions: playback started on B,
 and fixture setup's name-based request did not establish its required A baseline.
 The remaining failure was the known UI routing assertion. Artifacts were
-collected and the owned overlay was removed after shutdown. Fixture setup now
-uses the discovered numeric A index; a fresh-VM rerun is still required.
+collected and the owned overlay was removed after shutdown.
+
+Numeric fixture initialization did not resolve the first-stream failure:
+
+| Run | Result | Failures |
+| --- | --- | --- |
+| `host.dOsEXn` | 4 passed, 2 failed | First-stream baseline; output volume 51% instead of 50%. UI routing passed. |
+| `host.kJwV8S` | 4 passed, 2 failed | First-stream baseline; UI routing. Volume check passed. |
+
+The name-vs-index comparison is one reproduction, not a proven name-only cause.
+Initial numeric moves can also leave the first stream on B.
 
 The exact underlying cause and affected versions/device types are unproven. Do not generalize this result to all PipeWire installations or hardware sinks.
 
 ### Treatment in this suite
 
-Keep the routing assertion enabled and failing for this behaviour. Do not skip it,
+Keep the routing assertion enabled: an unchanged route must fail the test. Do not skip it,
 mark it as an expected failure, replace the UI action with a direct CLI move, or
 use numeric/native metadata movement to force a green result. A successful
 command, optimistic UI update, or overall environment setup is not evidence of
 successful routing.
 
-Fixture arrangement is separate from the behaviour under test: setup uses the
-discovered numeric sink index to establish and independently verify the initial
-route to A, regardless of the session's default/restored target. It does not pin
-playback, alter the application, or move the stream after the UI action. The UI
-must still perform the tested A-to-B move itself.
+Fixture arrangement is separate from the behaviour under test: setup now declares
+output A in `paplay --device` at stream creation and independently verifies the
+route. It no longer relies on a post-creation move. Guest validation is pending.
+
+Policy review of the installed WirePlumber version corrects the earlier unproven
+assumption that `--device` prevents movement: explicit node target properties
+skip stored-target restoration, while move metadata can override that initial
+target when `node.dont-move` is not enabled. The fixture does not enable it or
+change global policy. The UI must still perform the tested A-to-B move itself.
+
+References: WirePlumber 0.5.21
+[`state-stream.lua`](https://github.com/PipeWire/wireplumber/blob/0.5.21/src/scripts/node/state-stream.lua)
+and [`find-defined-target.lua`](https://github.com/PipeWire/wireplumber/blob/0.5.21/src/scripts/linking/find-defined-target.lua).
 
 The diagnostic script uses numeric/native requests only to isolate the boundary;
 it exits nonzero if movement by name fails. Original run traces and logs are

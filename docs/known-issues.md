@@ -38,6 +38,7 @@ Numeric fixture initialization did not resolve the first-stream failure:
 | --- | --- | --- |
 | `host.dOsEXn` | 4 passed, 2 failed | First-stream baseline; output volume 51% instead of 50%. UI routing passed. |
 | `host.kJwV8S` | 4 passed, 2 failed | First-stream baseline; UI routing. Volume check passed. |
+| `host.hXsU46` | 4 passed, 2 failed | Output volume 51% instead of 50%; UI routing. All fixture startups succeeded, using the local bundle. |
 
 The name-vs-index comparison is one reproduction, not a proven name-only cause.
 Initial numeric moves can also leave the first stream on B.
@@ -54,7 +55,8 @@ successful routing.
 
 Fixture arrangement is separate from the behaviour under test: setup now declares
 output A in `paplay --device` at stream creation and independently verifies the
-route. It no longer relies on a post-creation move. Guest validation is pending.
+route. It no longer relies on a post-creation move. All six fixture startups
+succeeded in `host.hXsU46`; repeated fresh-VM verification is still required.
 
 Policy review of the installed WirePlumber version corrects the earlier unproven
 assumption that `--device` prevents movement: explicit node target properties
@@ -69,6 +71,13 @@ and [`find-defined-target.lua`](https://github.com/PipeWire/wireplumber/blob/0.5
 The diagnostic script uses numeric/native requests only to isolate the boundary;
 it exits nonzero if movement by name fails. Original run traces and logs are
 local ignored artifacts under `guest-artifacts/`, not committed fixtures.
+
+In `host.hXsU46`, the backend logged only stream-volume/mute commands during the
+application-control case, while the final sink snapshot was 51% (raw 33423).
+No sink-volume command appears during that case. A before-action sink snapshot
+was not yet collected, so initial-state leakage/restoration and a later side
+effect are not distinguished. The next diagnostic run captures initial audio
+state and outgoing WebSocket requests; no tolerance or assertion is relaxed.
 
 Backend compatibility changes, upstream audio-stack fixes, and workarounds are
 out of scope. Continue image preparation and VM orchestration independently;

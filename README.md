@@ -25,7 +25,8 @@ The default-backend host lifecycle is verified: fresh overlays boot/build/run,
 failure artifacts survive shutdown, an unavailable backend branch preserves exit
 128, and the frozen-image checksum remains unchanged. Test results are not yet
 stable; fixture startup and routing investigation remain separate work. The new
-local-bundle test delivery still needs real guest validation.
+local-bundle test delivery is now verified in a real guest; test determinism is
+still under investigation.
 
 Tests live in this repository and run inside the guest, using Playwright Test,
 headless system Chromium, PipeWire, and independent `pactl` JSON assertions.
@@ -146,7 +147,8 @@ checkout runner keeps build/browser artifacts in its `guest/` subdirectory):
 
 - `run.log` and `backend.log`
 - Backend/frontend revisions, test source hashes, and test checkout provenance
-- Per-test audio state and browser logs
+- Per-test audio state before UI actions and at teardown
+- Browser console/errors and outgoing WebSocket frames
 - Screenshot and Playwright trace on test failure
 
 Playwright refuses to reuse an existing server on port 8448. Audio fixtures use
@@ -160,7 +162,8 @@ application volume/mute isolation, drag-and-drop routing, external state updates
 and playback lifecycle. Both initial numeric moves and UI name-based moves have
 left routing unchanged in observed runs; a name-only cause is unproven. Startup
 now declares output A at stream creation instead of repairing its route afterward;
-that fixture correction is awaiting guest validation. See
+all fixtures initialized successfully in the first local-bundle run; repeatability
+still needs verification. See
 [known E2E findings](docs/known-issues.md) for actual outcomes and policy evidence.
 Assertions remain enabled; application/audio-stack fixes are outside this task.
 

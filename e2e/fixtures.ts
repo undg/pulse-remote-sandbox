@@ -8,12 +8,20 @@ export const test = base.extend<{ audio: AudioFixture }>({
     const browserLog: string[] = []
     const pageErrors: string[] = []
     page.on('console', message => browserLog.push(`${message.type()}: ${message.text()}`))
+    page.on('websocket', socket => {
+      socket.on('framesent', event => browserLog.push(`ws:sent ${event.payload.toString()}`))
+    })
     page.on('pageerror', error => {
       pageErrors.push(error.stack ?? error.message)
       browserLog.push(`pageerror: ${error.stack ?? error.message}`)
     })
     try {
       await audio.setup()
+      for (const kind of ['sinks', 'sink-inputs']) {
+        const snapshotPath = testInfo.outputPath(`initial-pactl-${kind}.json`)
+        await writeFile(snapshotPath, await pactl('--format=json', 'list', kind))
+        await testInfo.attach(`initial-pactl-${kind}.json`, { path: snapshotPath, contentType: 'application/json' })
+      }
       await use(audio)
       expect(pageErrors, 'No uncaught browser exceptions').toEqual([])
     } finally {

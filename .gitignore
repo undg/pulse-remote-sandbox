@@ -3,3 +3,7 @@
 .opencode/plans/
 *.qcow2
 *.iso
+node_modules/
+playwright-report/
+test-results/
+guest-artifacts/

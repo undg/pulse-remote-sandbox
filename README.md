@@ -21,6 +21,9 @@ Run `make help` for all commands.
 
 ## Local E2E implementation (in progress)
 
+Host lifecycle scripts are implemented but still require real QEMU acceptance.
+Do not mistake stubbed script checks for a validated frozen image or fresh-VM run.
+
 Tests live in this repository and run inside the guest, using Playwright Test,
 headless system Chromium, PipeWire, and independent `pactl` JSON assertions.
 No standalone PulseAudio matrix, host speaker checks, or CI runner is required.
@@ -28,29 +31,96 @@ No standalone PulseAudio matrix, host speaker checks, or CI runner is required.
 ### Prepare the image once
 
 As the normal guest user, run `bash scripts/prepare-guest.sh` to upgrade Arch and
-install build/browser/audio prerequisites. Install the pinned test dependencies
-with `npm ci --ignore-scripts`, then run `npm run check:browser`. Reboot after
-kernel/bootloader updates and verify boot before freezing a prepared base image.
-The current setup is being validated in an existing overlay first; this does not
-prepare or modify the base automatically.
+install build/browser/audio prerequisites. Reboot after kernel/bootloader updates
+and verify boot. Then run `bash scripts/prepare-tests.sh` to install the pinned E2E
+dependencies into `~/.local/share/pulse-remote-e2e/`, keyed by the exact package
+manifest and lockfile. Preparation checks the shell runner, types, test discovery,
+and sandboxed Chromium from a disposable checkout linked to that cache. It records
+installed package versions; it does not run another system upgrade.
+
+The current setup is being validated in an existing overlay first; these scripts
+do not modify, replace, or freeze disk images.
 
 Keep SSH and backend host forwards bound to localhost. The agent does not connect
 to the guest; the user runs host/guest commands and returns diagnostics.
-Passwordless sudo for the disposable test user is optional; SSH authentication
-remains unchanged.
+The host runner requires noninteractive sudo permission for `poweroff` for the
+disposable test user. SSH authentication remains unchanged.
+
+### Freeze a separate candidate image
+
+Shut down the prepared guest cleanly and wait for its QEMU process to exit. Then,
+from this repository:
+
+```bash
+bash scripts/freeze-image.sh --source arch-snapshot.qcow2 --output arch-e2e-base.qcow2
+```
+
+This flattens the prepared overlay and its backing chain into a **new standalone**
+read-only file. It preserves both original images, refuses existing output, checks
+the source and converted image, and uses QEMU's normal locks. Never use `-U` to
+bypass a running image's lock. This is a candidate until fresh-overlay validation
+succeeds; do not replace or delete the previous images.
+
+### Run from the host
+
+Requires Linux/KVM, QEMU, `qemu-img`, OpenSSH, coreutils, iproute2 (`ss`), and
+util-linux (`flock`). Run as the normal image owner. Configure the existing
+`pulse-remote-vm` SSH alias for `pr@localhost:2222`, an installed identity, and a
+trusted guest host key. Keep that key in the prepared image; do not disable host
+verification for disposable overlays. Publish the selected sandbox branch first.
+
+```bash
+bash scripts/run-host.sh --sandbox-branch master --backend-branch master
+```
+
+`--frontend-branch NAME` selects a frontend override. `--base-image FILE` chooses
+a different read-only candidate; relative paths resolve from the caller's working
+directory. No other VM may occupy ports 2222 or 8449.
+
+The runner creates a unique overlay, starts headless QEMU with one NIC and
+localhost-only forwards, and waits for SSH readiness (bounded to 90 seconds).
+It sends the checkout bootstrap over SSH; the selected test revision is fetched
+from GitHub. Guest work is bounded to 20 minutes, without suite retries.
+
+On success or failure it collects the exact guest run's artifacts, requests a
+clean shutdown, and removes only its owned overlay after QEMU stops. Failed
+shutdown falls back to bounded TERM/KILL and fails the run; unconfirmed shutdown
+retains the overlay instead of deleting a potentially open image. No host audio
+forwarding is used. Occupied ports or failed QEMU startup never trigger guest
+bootstrap or shutdown commands against an existing VM.
+
+Artifacts remain under `guest-artifacts/host.*/`: `host.log`, SSH readiness log,
+serial log, base-image hash/metadata, host-script hashes, and guest logs/reports
+under `guest/`. Collection or shutdown failure cannot produce a passing exit.
+
+The current routing issue still produces a genuine failing test and nonzero
+exit. Confirm the actual report (currently five passes, one routing failure),
+artifacts, and VM shutdown; do not assume every nonzero exit is the known issue.
+Acceptance requires two fresh-overlay runs and a missing-prerequisite failure
+check. Those real-host checks are still pending.
 
 ### Run inside the prepared guest
 
 From this repository, run:
 
 ```bash
-bash scripts/run-guest.sh --backend-branch master
+bash scripts/run-checkout.sh --sandbox-branch master --backend-branch master
 ```
+
+The sandbox branch must be pushed and contain the runner. Each invocation fetches
+a private test checkout, checks for its exact prepared dependency cache, and links
+that cache without installing E2E packages. Missing or changed dependencies fail
+with an image-preparation error rather than downloading at runtime. Sandbox
+checkout/build failures retain `checkout.log` and the resolved test commit when
+available. `--output-dir DIR` requires a new directory and preserves existing runs.
+
+For development in an already prepared checkout, `bash scripts/run-guest.sh`
+runs that checkout directly instead of fetching tests.
 
 To test a frontend branch instead of the backend's bundled web assets:
 
 ```bash
-bash scripts/run-guest.sh --backend-branch my-backend-branch --frontend-branch my-web-branch
+bash scripts/run-checkout.sh --sandbox-branch my-test-branch --backend-branch my-backend-branch --frontend-branch my-web-branch
 ```
 
 The runner fetches branches from the `undg` GitHub repositories, records resolved
@@ -58,12 +128,14 @@ commits, builds the backend, and runs tests serially. Frontend overrides replace
 bundled assets before compilation; they never invoke `make pull/web` or commit
 changes. Frontend dependencies are installed from that branch's lockfile when an
 override is selected. System packages and browser binaries are not downloaded by
-the runner. The pinned E2E dependencies must already be installed in the prepared
-checkout; making them available to fresh GitHub test checkouts is still part of
-the pending golden-image workflow.
+the runner. Fresh test checkouts reuse the image's prepared E2E dependencies;
+changing the manifest or lockfile requires preparing the new cache before freezing
+an updated image. Real GitHub fresh-checkout execution still requires guest
+validation after publishing these scripts.
 
 Each invocation creates private source checkouts and removes only those checkouts
-on exit. Logs and test artifacts remain under `~/pulse-e2e-results/run.*/`:
+on exit. Logs and test artifacts remain under `~/pulse-e2e-results/run.*/` (the
+checkout runner keeps build/browser artifacts in its `guest/` subdirectory):
 
 - `run.log` and `backend.log`
 - Backend/frontend revisions, test source hashes, and test checkout provenance
@@ -82,7 +154,10 @@ and playback lifecycle. The expanded suite currently reports five passes and one
 routing failure. See [known E2E findings](docs/known-issues.md): direct movement by
 sink name also fails in this guest, while numeric movement succeeds. The assertion
 remains enabled; application/audio-stack fixes are outside this task. Full host
-lifecycle automation still requires implementation and verification.
+lifecycle automation is authored but still requires real-host verification.
 
-Agent-side checks: `npm run check:types`, `npm run test:e2e -- --list`, and
-Bash syntax checks on each script individually.
+Agent-side checks: `npm run test:scripts`, `npm run check:types`,
+`npm run test:e2e -- --list`, and Bash syntax checks on each script individually.
+The script tests exercise cache/checkout lifecycle, image-publication safety,
+port ownership, status propagation, and artifact/shutdown handling using stubs.
+They do not prove actual image conversion, KVM boot, or fresh GitHub integration.

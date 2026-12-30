@@ -5,6 +5,7 @@
   "scripts": {
     "check:browser": "node scripts/check-browser.mjs",
     "check:types": "tsc",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

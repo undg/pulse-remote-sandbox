@@ -4,6 +4,7 @@ set -euo pipefail
 
 BACKEND_BRANCH=master
 FRONTEND_BRANCH=
+OUTPUT_DIR=
 
 show_help() {
 	cat <<EOF
@@ -14,10 +15,12 @@ Build GitHub revisions and run E2E tests inside the prepared guest.
 Options:
   --backend-branch NAME   Backend branch (default: master)
   --frontend-branch NAME  Build this frontend branch instead of bundled assets
+  --output-dir DIR       New artifact directory (default: ~/pulse-e2e-results/run.*)
   -h, --help              Show this help
 
 Run as the normal test user. Test dependencies must already be installed.
-Artifacts are retained under ~/pulse-e2e-results/. Disposable source checkouts
+Artifacts default to ~/pulse-e2e-results/. --output-dir requires a new directory;
+relative paths resolve from the caller's directory. Disposable source checkouts
 are removed when the script exits. Existing repositories are not modified.
 EOF
 }
@@ -33,6 +36,7 @@ while [[ $# -gt 0 ]]; do
 	case $1 in
 		--backend-branch) require_value "$@"; BACKEND_BRANCH=$2; shift 2 ;;
 		--frontend-branch) require_value "$@"; FRONTEND_BRANCH=$2; shift 2 ;;
+		--output-dir) require_value "$@"; OUTPUT_DIR=$2; shift 2 ;;
 		-h | --help) show_help; exit 0 ;;
 		*) printf 'Unknown argument: %s. Use --help.\n' "$1" >&2; exit 2 ;;
 	esac
@@ -69,8 +73,14 @@ if [[ -n $FRONTEND_BRANCH ]]; then
 	command -v pnpm >/dev/null || { printf 'Missing prerequisite: pnpm\n' >&2; exit 1; }
 fi
 
-mkdir -p "$HOME/pulse-e2e-results"
-PULSE_E2E_RUN_DIR=$(mktemp -d "$HOME/pulse-e2e-results/run.XXXXXX")
+if [[ -n $OUTPUT_DIR ]]; then
+	mkdir -p -- "$(dirname -- "$OUTPUT_DIR")"
+	mkdir -- "$OUTPUT_DIR"
+	PULSE_E2E_RUN_DIR=$(cd -- "$OUTPUT_DIR" && pwd -P)
+else
+	mkdir -p "$HOME/pulse-e2e-results"
+	PULSE_E2E_RUN_DIR=$(mktemp -d "$HOME/pulse-e2e-results/run.XXXXXX")
+fi
 export PULSE_E2E_RUN_DIR
 WORK_DIR=$(mktemp -d "$PULSE_E2E_RUN_DIR/work.XXXXXX")
 trap cleanup EXIT

@@ -7,7 +7,7 @@
 ### Observed environment
 
 - Backend GitHub `master`, commit `282b673ac4640ded095f1b8756d1979cc35b53c8` (v1.0.1), bundled web UI.
-- Arch Linux QEMU guest, PipeWire/pipewire-pulse 1.6.12 and WirePlumber (installed as 0.5.14 before the guest upgrade; post-upgrade version not independently recorded).
+- Arch Linux QEMU guest, PipeWire/pipewire-pulse 1.6.12 and WirePlumber 0.5.21 (confirmed during prepared-cache validation).
 - Two null sinks named `e2e-output-a` and `e2e-output-b`, with independently named continuous-silence `paplay` streams.
 - PipeWire, pipewire-pulse, and WirePlumber are active. Moving streams is enabled in WirePlumber.
 

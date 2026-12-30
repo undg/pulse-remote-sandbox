@@ -21,8 +21,9 @@ Run `make help` for all commands.
 
 ## Local E2E implementation (in progress)
 
-Host lifecycle scripts are implemented but still require real QEMU acceptance.
-Do not mistake stubbed script checks for a validated frozen image or fresh-VM run.
+The first real host run booted a fresh overlay, built the backend, collected
+failure artifacts, and stopped the VM. It exposed a fixture-baseline issue;
+its correction, repeatability, and remaining failure paths still need acceptance.
 
 Tests live in this repository and run inside the guest, using Playwright Test,
 headless system Chromium, PipeWire, and independent `pactl` JSON assertions.
@@ -94,8 +95,9 @@ serial log, base-image hash/metadata, host-script hashes, and guest logs/reports
 under `guest/`. Collection or shutdown failure cannot produce a passing exit.
 
 The current routing issue still produces a genuine failing test and nonzero
-exit. Confirm the actual report (currently five passes, one routing failure),
-artifacts, and VM shutdown; do not assume every nonzero exit is the known issue.
+exit. After the fixture correction, the expected report is five passes and one
+routing failure, pending a fresh-VM rerun. Confirm actual counts, artifacts, and
+VM shutdown; do not assume every nonzero exit is the known issue.
 Acceptance requires two fresh-overlay runs and a missing-prerequisite failure
 check. Those real-host checks are still pending.
 
@@ -150,8 +152,10 @@ E2E sink causes failure instead of silently taking ownership of another run.
 
 The six smoke scenarios cover initial devices/applications, output volume/mute,
 application volume/mute isolation, drag-and-drop routing, external state updates,
-and playback lifecycle. The expanded suite currently reports five passes and one
-routing failure. See [known E2E findings](docs/known-issues.md): direct movement by
+and playback lifecycle. The earlier overlay run reported five passes and one
+routing failure; the first fresh-overlay run exposed three additional setup
+failures. Fixture baseline correction is awaiting a fresh-VM rerun.
+See [known E2E findings](docs/known-issues.md): direct movement by
 sink name also fails in this guest, while numeric movement succeeds. The assertion
 remains enabled; application/audio-stack fixes are outside this task. Full host
 lifecycle automation is authored but still requires real-host verification.

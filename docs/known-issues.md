@@ -26,6 +26,13 @@ Direct reproduction with `scripts/check-routing.mjs`, without the application:
 - Moving the same stream to that sink **by its numeric pactl index** succeeds. Independent audio state and native routing metadata both change to the expected target.
 - Removing `paplay --device` did not resolve name-based movement.
 
+The first fresh-overlay host run (`host.J7mVR4`) reported two passes and four
+failures. Three failures occurred before the test actions: playback started on B,
+and fixture setup's name-based request did not establish its required A baseline.
+The remaining failure was the known UI routing assertion. Artifacts were
+collected and the owned overlay was removed after shutdown. Fixture setup now
+uses the discovered numeric A index; a fresh-VM rerun is still required.
+
 The exact underlying cause and affected versions/device types are unproven. Do not generalize this result to all PipeWire installations or hardware sinks.
 
 ### Treatment in this suite
@@ -36,10 +43,16 @@ use numeric/native metadata movement to force a green result. A successful
 command, optimistic UI update, or overall environment setup is not evidence of
 successful routing.
 
+Fixture arrangement is separate from the behaviour under test: setup uses the
+discovered numeric sink index to establish and independently verify the initial
+route to A, regardless of the session's default/restored target. It does not pin
+playback, alter the application, or move the stream after the UI action. The UI
+must still perform the tested A-to-B move itself.
+
 The diagnostic script uses numeric/native requests only to isolate the boundary;
 it exits nonzero if movement by name fails. Original run traces and logs are
 local ignored artifacts under `guest-artifacts/`, not committed fixtures.
 
 Backend compatibility changes, upstream audio-stack fixes, and workarounds are
 out of scope. Continue image preparation and VM orchestration independently;
-report the observed five-pass/one-failure result honestly during acceptance.
+report actual counts and distinguish setup failures from the known routing failure.

@@ -94,7 +94,8 @@ export class AudioFixture {
     const stream = await this.stream(name)
     // Do not pin paplay with --device/target.object: fixtures must remain movable.
     const initialOutput = await this.sink(this.outputA.name)
-    await pactl('move-sink-input', String(stream.index), this.outputA.name)
+    // Establish fixture state independently of the name-based UI routing under test.
+    await pactl('move-sink-input', String(stream.index), String(initialOutput.index))
     await expect.poll(async () => (await this.stream(name)).sink, {
       message: `Playback starts on output A: ${name}`,
     }).toBe(initialOutput.index)

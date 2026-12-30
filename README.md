@@ -162,8 +162,10 @@ application volume/mute isolation, drag-and-drop routing, external state updates
 and playback lifecycle. Both initial numeric moves and UI name-based moves have
 left routing unchanged in observed runs; a name-only cause is unproven. Startup
 now declares output A at stream creation instead of repairing its route afterward;
-all fixtures initialized successfully in the first local-bundle run; repeatability
-still needs verification. See
+creation-time routing succeeded in two fresh local-bundle runs. Initial snapshots
+then exposed a 51% output baseline before UI actions, so output volume/mute setup
+now runs after both streams start and verifies 50%/unmuted. That correction still
+needs guest validation. See
 [known E2E findings](docs/known-issues.md) for actual outcomes and policy evidence.
 Assertions remain enabled; application/audio-stack fixes are outside this task.
 

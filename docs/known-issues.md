@@ -39,6 +39,7 @@ Numeric fixture initialization did not resolve the first-stream failure:
 | `host.dOsEXn` | 4 passed, 2 failed | First-stream baseline; output volume 51% instead of 50%. UI routing passed. |
 | `host.kJwV8S` | 4 passed, 2 failed | First-stream baseline; UI routing. Volume check passed. |
 | `host.hXsU46` | 4 passed, 2 failed | Output volume 51% instead of 50%; UI routing. All fixture startups succeeded, using the local bundle. |
+| `host.DSa93x` | 5 passed, 1 failed | Output A already 51% in the initial snapshot, before browser actions. UI routing passed. |
 
 The name-vs-index comparison is one reproduction, not a proven name-only cause.
 Initial numeric moves can also leave the first stream on B.
@@ -75,9 +76,17 @@ local ignored artifacts under `guest-artifacts/`, not committed fixtures.
 In `host.hXsU46`, the backend logged only stream-volume/mute commands during the
 application-control case, while the final sink snapshot was 51% (raw 33423).
 No sink-volume command appears during that case. A before-action sink snapshot
-was not yet collected, so initial-state leakage/restoration and a later side
-effect are not distinguished. The next diagnostic run captures initial audio
-state and outgoing WebSocket requests; no tolerance or assertion is relaxed.
+was not yet collected in that run. The added diagnostic capture resolved this
+ambiguity in `host.DSa93x`: output A is already 33423 (51%) before browser actions
+and stays unchanged afterward. Outgoing frames contain only application-volume
+and mute requests. This occurrence is a bad fixture baseline, not evidence that
+the application action changed the sink. The precise mechanism behind the late
+state is not established.
+
+Fixture setup now initializes and independently verifies output volumes/mute
+**after both playback streams have started**, rather than setting them before
+stream startup. Commands are issued once and state is polled; no retry-to-green,
+tolerance, or application change is introduced. Guest verification is pending.
 
 Backend compatibility changes, upstream audio-stack fixes, and workarounds are
 out of scope. Continue image preparation and VM orchestration independently;

@@ -67,11 +67,19 @@ export class AudioFixture {
       await expect.poll(async () => (await sinks()).find(sink => sink.name === output.name)?.description, {
         message: `Fixture sink has the exact expected label: ${output.label}`,
       }).toBe(output.label)
-      await pactl('set-sink-volume', output.name, '50%')
-      await pactl('set-sink-mute', output.name, '0')
     }
     await this.start(this.appA)
     await this.start(this.appB)
+    // Stream startup can change sink state; establish the baseline afterward.
+    for (const output of [this.outputA, this.outputB]) {
+      await pactl('set-sink-volume', output.name, '50%')
+      await pactl('set-sink-mute', output.name, '0')
+      await expect.poll(async () => {
+        const sink = await this.sink(output.name)
+        return { volume: volume(sink), mute: sink.mute }
+      }, { message: `Output baseline is 50% and unmuted: ${output.label}` })
+        .toEqual({ volume: [50, 50], mute: false })
+    }
   }
 
   async start(name: string) {

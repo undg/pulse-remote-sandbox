@@ -23,10 +23,20 @@ function fixture(t) {
     GIT_AUTHOR_NAME: 'E2E fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'E2E fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
   }
-  const git = (...args) => {
-    const result = spawnSync('git', args, { cwd: home, env: gitEnv, encoding: 'utf8' })
+  const gitIn = (cwd, ...args) => {
+    const result = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stdout + result.stderr)
     return result.stdout.trim()
+  }
+  const git = (...args) => gitIn(home, ...args)
+  const repository = name => {
+    const path = join(home, name)
+    mkdirSync(path)
+    writeFileSync(join(path, 'input.txt'), `committed ${name}`)
+    gitIn(path, 'init', '--initial-branch=master')
+    gitIn(path, 'add', 'input.txt')
+    gitIn(path, 'commit', '-m', 'source fixture')
+    return { path, commit: gitIn(path, 'rev-parse', 'HEAD') }
   }
   mkdirSync(join(home, 'e2e'))
   writeFileSync(join(home, 'e2e/input.txt'), 'committed test input')
@@ -93,7 +103,10 @@ if [[ $SOURCE == *:pulse-e2e-results/* ]]; then
   cp -r -- "$HOME/remote-artifacts" "$DESTINATION"
 else
   [[ ${'${UPLOAD_STATUS:-0}'} == 0 ]] || exit "$UPLOAD_STATUS"
-  cp -- "$SOURCE" "$HOME/uploaded.bundle"
+  mkdir -p "$HOME/uploads"
+  for SOURCE in "$@"; do
+    if [[ -f $SOURCE && $SOURCE == *.bundle ]]; then cp -- "$SOURCE" "$HOME/uploads/"; fi
+  done
 fi
 `,
   }
@@ -101,7 +114,7 @@ fi
     writeFileSync(join(home, 'bin', name), contents, { mode: 0o755 })
   }
   return {
-    home, base, vm, git, commit,
+    home, base, vm, git, gitIn, repository, commit,
     run: (extra = [], env = {}) => new Promise((resolve, reject) => {
       const child = spawn('bash', [join(home, 'scripts/run-host.sh'), '--base-image', base, ...extra], {
         cwd: home,
@@ -142,10 +155,10 @@ test('boots a fresh overlay, quotes branches, collects evidence, and stops its V
   assert.match(parsed.stdout, /--frontend-branch\nfeat\/web/)
   assert.equal(readFileSync(join(artifacts(), 'sandbox-commit.txt'), 'utf8').trim(), commit)
   assert.equal(readFileSync(join(artifacts(), 'sandbox-branch.txt'), 'utf8').trim(), "feat/quote'branch")
-  assert.deepEqual(readFileSync(join(home, 'uploaded.bundle')), readFileSync(join(artifacts(), 'sandbox.bundle')))
+  assert.deepEqual(readFileSync(join(home, 'uploads/sandbox.bundle')), readFileSync(join(artifacts(), 'sandbox.bundle')))
   assert.ok(existsSync(join(home, 'incoming-created')))
   const unpacked = join(home, 'unpacked-bundle')
-  git('clone', '--no-checkout', join(home, 'uploaded.bundle'), unpacked)
+  git('clone', '--no-checkout', join(home, 'uploads/sandbox.bundle'), unpacked)
   const input = spawnSync('git', ['show', `${commit}:e2e/input.txt`], { cwd: unpacked, encoding: 'utf8' })
   assert.equal(input.status, 0, input.stderr)
   assert.equal(input.stdout, 'committed test input')
@@ -155,6 +168,84 @@ test('boots a fresh overlay, quotes branches, collects evidence, and stops its V
   assert.equal(vm.signalCode, 'SIGTERM')
   assert.equal(existsSync(join(artifacts(), 'overlay.qcow2')), false)
   assert.equal(readFileSync(base, 'utf8'), 'immutable base fixture')
+})
+
+test('uploads committed local BE/FE inputs without changing dirty source repositories', nonRoot, async t => {
+  const { home, repository, git, gitIn, run, artifacts } = fixture(t)
+  const backend = repository("backend's source")
+  const frontend = repository('frontend source')
+  const inputs = [['backend', backend], ['frontend', frontend]]
+  for (const [, source] of inputs) {
+    writeFileSync(join(source.path, 'input.txt'), 'staged change')
+    gitIn(source.path, 'add', 'input.txt')
+    writeFileSync(join(source.path, 'input.txt'), 'unstaged change')
+    writeFileSync(join(source.path, 'untracked.txt'), 'excluded')
+  }
+  const result = await run(['--backend-repo', "./backend's source", '--frontend-repo', './frontend source'])
+  assert.equal(result.status, 0, result.output)
+  const command = readFileSync(join(home, 'remote-command'), 'utf8').trim()
+  const parsed = spawnSync('bash', ['-c', command.replace(/^bash -s -- /, "printf '%s\\n' ")], { encoding: 'utf8' })
+  assert.equal(parsed.status, 0, parsed.stderr)
+  const args = parsed.stdout.trim().split('\n')
+  assert.equal(args.includes('--backend-branch'), false)
+  assert.equal(args.includes('--frontend-branch'), false)
+  assert.deepEqual(readdirSync(join(home, 'uploads')).sort(), ['backend.bundle', 'frontend.bundle', 'sandbox.bundle'])
+  for (const [name, source] of inputs) {
+    assert.equal(args[args.indexOf(`--${name}-commit`) + 1], source.commit)
+    assert.match(args[args.indexOf(`--${name}-bundle`) + 1], new RegExp(`/host\\.[A-Za-z0-9]+/${name}\\.bundle$`))
+    assert.equal(readFileSync(join(artifacts(), `${name}-commit.txt`), 'utf8').trim(), source.commit)
+    assert.ok(readFileSync(join(artifacts(), `${name}-source.txt`), 'utf8').includes(source.path))
+    const unpacked = join(home, `unpacked-${name}`)
+    git('clone', '--no-checkout', join(home, 'uploads', `${name}.bundle`), unpacked)
+    assert.equal(gitIn(unpacked, 'show', `${source.commit}:input.txt`), `committed ${source.path.split('/').at(-1)}`)
+    assert.equal(gitIn(unpacked, 'ls-tree', '--name-only', source.commit), 'input.txt')
+    assert.equal(readFileSync(join(source.path, 'input.txt'), 'utf8'), 'unstaged change')
+    assert.equal(gitIn(source.path, 'show', ':input.txt'), 'staged change')
+    assert.ok(existsSync(join(source.path, 'untracked.txt')))
+  }
+})
+
+test('allows independent local and GitHub source selection', nonRoot, async t => {
+  for (const local of ['backend', 'frontend']) {
+    await t.test(`local ${local}`, async t => {
+      const { home, repository, run } = fixture(t)
+      const source = repository('local source')
+      const remote = local === 'backend' ? 'frontend' : 'backend'
+      const result = await run([`--${local}-repo`, source.path, `--${remote}-branch`, 'feat/remote'])
+      assert.equal(result.status, 0, result.output)
+      const command = readFileSync(join(home, 'remote-command'), 'utf8')
+      assert.ok(command.includes(`--${local}-bundle`))
+      assert.ok(command.includes(`--${local}-commit ${source.commit}`))
+      assert.ok(command.includes(`--${remote}-branch feat/remote`))
+      assert.deepEqual(readdirSync(join(home, 'uploads')).sort(), [`${local}.bundle`, 'sandbox.bundle'].sort())
+    })
+  }
+})
+
+test('rejects source conflicts, malformed values and missing local repositories before boot', nonRoot, async t => {
+  const { home, run, git } = fixture(t)
+  for (const name of ['backend', 'frontend']) {
+    for (const args of [
+      [`--${name}-repo`, home, `--${name}-branch`, 'master'],
+      [`--${name}-branch`, 'master', `--${name}-repo`, home],
+      [`--${name}-repo`], [`--${name}-repo`, ''],
+    ]) {
+      const result = await run(args)
+      assert.equal(result.status, 2, result.output)
+    }
+  }
+  const missing = await run(['--backend-repo', './missing source'])
+  assert.notEqual(missing.status, 0, missing.output)
+  const empty = join(home, 'empty source')
+  mkdirSync(empty)
+  git('init', '--initial-branch=master', empty)
+  const noHead = await run(['--frontend-repo', empty])
+  assert.equal(noHead.status, 128, noHead.output)
+  assert.equal(existsSync(join(home, 'qemu-args')), false)
+  assert.equal(existsSync(join(home, 'poweroff-requested')), false)
+  const help = await run(['--frontend-repo', './missing source', '--help'])
+  assert.equal(help.status, 0, help.output)
+  assert.match(help.output, /--backend-repo/)
 })
 
 test('preserves failing guest status while still collecting artifacts and shutting down', nonRoot, async t => {

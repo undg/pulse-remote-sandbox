@@ -84,16 +84,41 @@ committed test tree and history, excluding uncommitted/untracked test changes.
 The guest checks out and verifies the exact requested commit. Host/bootstrap
 scripts are executed from the local working tree and their hashes are recorded.
 
-`--frontend-branch NAME` selects a frontend override. `--base-image FILE` chooses
+Backend/frontend sources can also come from local repositories:
+
+```bash
+bash scripts/run-host.sh --backend-repo ../pulse-remote-go --frontend-repo ../pulse-remote-web
+```
+
+Each `--*-repo PATH` selects that repository's **committed HEAD**, creates a
+self-contained bundle before VM startup, and transfers it with its full commit
+SHA. Guest clones verify the exact commits before building. Staged, unstaged and
+untracked changes are excluded; source working trees are never modified. Use the
+desired checkout/worktree, commit its changes, and pass its path. Relative paths
+resolve from the caller's directory, not from this script's directory.
+
+| Component | Local input | GitHub input / default |
+| --- | --- | --- |
+| Backend | `--backend-repo PATH` | `--backend-branch NAME`; defaults to GitHub master |
+| Frontend | `--frontend-repo PATH` | `--frontend-branch NAME`; absent means backend's bundled UI |
+
+Choose one source per component: a repo option conflicts with the same component's
+branch option, even `--backend-branch master`. Local and GitHub sources can be
+mixed. A missing local input, corrupt bundle or absent commit fails rather than
+falling back to GitHub. Local source delivery needs no push, but build dependencies
+may still be fetched. Local BE/FE transport/build has real-Git automated coverage
+with stubbed VM/build boundaries; actual fresh-VM acceptance is pending.
+
+`--frontend-branch NAME` selects a GitHub frontend override. `--base-image FILE` chooses
 a different read-only candidate; relative paths resolve from the caller's working
 directory. No other VM may occupy ports 2222 or 8449.
 
 The runner creates a unique overlay, starts headless QEMU with one NIC and
 localhost-only forwards, and waits for SSH readiness (bounded to 90 seconds).
 It uploads the bundle into a newly created guest staging directory and sends the
-checkout bootstrap over SSH. Test delivery does not contact GitHub; backend and
-optional frontend branches still come from GitHub. Guest work is bounded to 20
-minutes, without suite retries.
+checkout bootstrap over SSH. Bundle delivery does not contact GitHub; only
+components selected from GitHub fetch their branches there. Guest work is bounded
+to 20 minutes, without suite retries.
 
 On success or failure it collects the exact guest run's artifacts, requests a
 clean shutdown, and removes only its owned overlay after QEMU stops. Failed
@@ -103,9 +128,10 @@ forwarding is used. Occupied ports or failed QEMU startup never trigger guest
 bootstrap or shutdown commands against an existing VM.
 
 Artifacts remain under `guest-artifacts/host.*/`: `host.log`, SSH readiness log,
-serial log, base-image hash/metadata, host-script hashes, the test bundle and its
-commit/ref/hash, and guest logs/reports under `guest/`. Collection or shutdown
-failure cannot produce a passing exit.
+serial log, base-image hash/metadata, host-script hashes, the test bundle and any
+selected backend/frontend bundles with source/commit/hash provenance, and guest
+logs/reports under `guest/`. Collection or shutdown failure cannot produce a
+passing exit.
 
 At test commit `f5fa617`, `host.vnLIYT` passed all six scenarios; the unchanged
 repeat `host.DkddSk` passed five and failed routing. Both guests stopped and their
@@ -132,10 +158,13 @@ To test a frontend branch instead of the backend's bundled web assets:
 bash scripts/run-host.sh --sandbox-branch my-local-test-branch --backend-branch my-backend-branch --frontend-branch my-web-branch
 ```
 
-The backend/frontend runner fetches branches from `undg` GitHub repositories, records resolved
-commits, builds the backend, and runs tests serially. Frontend overrides replace
-bundled assets before compilation; they never invoke `make pull/web` or commit
-changes. Frontend dependencies are installed from that branch's lockfile when an
+The checkout bootstrap forwards optional `--backend-bundle`/`--backend-commit`
+and `--frontend-bundle`/`--frontend-commit` pairs as absolute guest paths. The guest
+runner clones those bundles or selected branches from `undg` GitHub repositories,
+records source and verified commits, builds the backend, and runs tests serially.
+Frontend overrides replace bundled assets before compilation; they never invoke
+`make pull/web` or commit changes. Frontend dependencies use the selected revision's
+lockfile when an
 override is selected. System packages and browser binaries are not downloaded by
 the runner. Fresh test checkouts reuse the image's prepared E2E dependencies;
 changing the manifest or lockfile requires preparing the new cache before freezing
@@ -175,5 +204,7 @@ Agent-side checks: `npm run test:scripts`, `npm run check:types`,
 The script tests exercise cache/checkout lifecycle, image-publication safety,
 port ownership, status propagation, and artifact/shutdown handling. Git bundle
 creation/cloning, committed-input exclusion, and commit checks use real Git;
-audio/QEMU/SSH boundaries use stubs. These checks do not prove actual image
-conversion, KVM boot, or live guest bundle delivery.
+local BE/FE source selection uses real bundles and clones, with checks for dirty
+input exclusion, mixed sources, exact commits, stale-asset replacement and failure
+propagation. Build/audio/QEMU/SSH boundaries use stubs. These checks do not prove
+actual image conversion, KVM boot, or live guest bundle delivery.

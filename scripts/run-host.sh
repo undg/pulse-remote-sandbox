@@ -4,8 +4,10 @@ set -euo pipefail
 
 BASE_IMAGE=
 SANDBOX_BRANCH=HEAD
-BACKEND_BRANCH=master
+BACKEND_BRANCH=
+BACKEND_REPO=
 FRONTEND_BRANCH=
+FRONTEND_REPO=
 SSH_HOST=pulse-remote-vm
 QEMU_PID=
 QEMU_ATTEMPTED=false
@@ -22,17 +24,20 @@ then stop the owned VM. Never boots or writes directly to the golden image.
 Options:
   --base-image FILE       Read-only prepared image (default: repo/arch-e2e-base.qcow2)
   --sandbox-branch NAME   Local test branch or HEAD (default: HEAD)
-  --backend-branch NAME   Backend branch (default: master)
-  --frontend-branch NAME  Build this frontend branch instead of bundled assets
+  --backend-branch NAME   GitHub backend branch (default: master without --backend-repo)
+  --backend-repo PATH     Local backend repository; bundle committed HEAD
+  --frontend-branch NAME  GitHub frontend override instead of bundled assets
+  --frontend-repo PATH    Local frontend repository; bundle committed HEAD
   -h, --help              Show this help
 
 Uses SSH alias pulse-remote-vm: pr@localhost:2222, with an existing trusted
 host key and noninteractive identity. Ports 2222 and 8449 must be unused.
 Artifacts persist under repo/guest-artifacts/host.*/. The disposable overlay
 is removed only after the owned VM stops. Relative image paths use the caller's
-directory. Uncommitted test changes are excluded; no test-source push is needed.
-Backend/frontend branches still come from GitHub. Boot readiness is bounded to
-90 seconds; guest execution to 20 minutes.
+directory, as do relative repository paths. All bundles exclude uncommitted files.
+Local backend/frontend inputs need no push; each repo option conflicts with that
+component's branch option. Local/GitHub sources can be mixed. Boot readiness is
+bounded to 90 seconds; guest execution to 20 minutes.
 EOF
 }
 
@@ -48,11 +53,24 @@ while [[ $# -gt 0 ]]; do
 		--base-image) require_value "$@"; BASE_IMAGE=$2; shift 2 ;;
 		--sandbox-branch) require_value "$@"; SANDBOX_BRANCH=$2; shift 2 ;;
 		--backend-branch) require_value "$@"; BACKEND_BRANCH=$2; shift 2 ;;
+		--backend-repo) require_value "$@"; BACKEND_REPO=$2; shift 2 ;;
 		--frontend-branch) require_value "$@"; FRONTEND_BRANCH=$2; shift 2 ;;
+		--frontend-repo) require_value "$@"; FRONTEND_REPO=$2; shift 2 ;;
 		-h | --help) show_help; exit 0 ;;
 		*) printf 'Unknown argument: %s. Use --help.\n' "$1" >&2; exit 2 ;;
 	esac
 done
+
+bundle_repository() {
+	local name=$1 repository=$2 ref=$3 commit
+	repository=$(cd -- "$repository" && pwd -P)
+	commit=$(cd -- "$repository" && git rev-parse --verify --end-of-options "$ref^{commit}")
+	(cd -- "$repository" && git bundle create "$RUN_DIR/$name.bundle" "$ref")
+	printf '%s\n' "$commit" > "$RUN_DIR/$name-commit.txt"
+	printf 'Local repository %s at %s\n' "$repository" "$ref" > "$RUN_DIR/$name-source.txt"
+	sha256sum "$RUN_DIR/$name.bundle" > "$RUN_DIR/$name-bundle.sha256"
+	printf 'Local %s input: %s at %s\n' "$name" "$ref" "$commit"
+}
 
 vm_running() {
 	[[ -n $QEMU_PID ]] && kill -0 "$QEMU_PID" 2>/dev/null
@@ -110,6 +128,11 @@ cleanup() {
 	exit "$status"
 }
 
+if [[ -n $BACKEND_REPO && -n $BACKEND_BRANCH || -n $FRONTEND_REPO && -n $FRONTEND_BRANCH ]]; then
+	printf 'Choose either --backend-repo or --backend-branch, and either --frontend-repo or --frontend-branch. Use --help.\n' >&2
+	exit 2
+fi
+
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 BASE_IMAGE=${BASE_IMAGE:-$ROOT/arch-e2e-base.qcow2}
@@ -146,12 +169,27 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 exec > >(tee "$RUN_DIR/host.log") 2>&1
 printf 'Artifacts: %s\n' "$RUN_DIR"
-SANDBOX_COMMIT=$(cd -- "$ROOT" && git rev-parse --verify --end-of-options "$SANDBOX_BRANCH^{commit}")
-(cd -- "$ROOT" && git bundle create "$RUN_DIR/sandbox.bundle" "$SANDBOX_BRANCH")
-printf '%s\n' "$SANDBOX_COMMIT" > "$RUN_DIR/sandbox-commit.txt"
+INCOMING_DIR="pulse-e2e-incoming/$RUN_ID"
+bundle_repository sandbox "$ROOT" "$SANDBOX_BRANCH"
 printf '%s\n' "$SANDBOX_BRANCH" > "$RUN_DIR/sandbox-branch.txt"
-sha256sum "$RUN_DIR/sandbox.bundle" > "$RUN_DIR/sandbox-bundle.sha256"
-printf 'Local sandbox input: %s at %s\n' "$SANDBOX_BRANCH" "$SANDBOX_COMMIT"
+BUNDLES=("$RUN_DIR/sandbox.bundle")
+REMOTE_ARGS=(--sandbox-bundle "$INCOMING_DIR/sandbox.bundle"
+	--sandbox-commit "$(< "$RUN_DIR/sandbox-commit.txt")")
+if [[ -n $BACKEND_REPO ]]; then
+	bundle_repository backend "$BACKEND_REPO" HEAD
+	BUNDLES+=("$RUN_DIR/backend.bundle")
+	REMOTE_ARGS+=(--backend-bundle "$INCOMING_DIR/backend.bundle" --backend-commit "$(< "$RUN_DIR/backend-commit.txt")")
+else
+	REMOTE_ARGS+=(--backend-branch "${BACKEND_BRANCH:-master}")
+fi
+REMOTE_ARGS+=(--output-dir "pulse-e2e-results/$RUN_ID")
+if [[ -n $FRONTEND_REPO ]]; then
+	bundle_repository frontend "$FRONTEND_REPO" HEAD
+	BUNDLES+=("$RUN_DIR/frontend.bundle")
+	REMOTE_ARGS+=(--frontend-bundle "$INCOMING_DIR/frontend.bundle" --frontend-commit "$(< "$RUN_DIR/frontend-commit.txt")")
+elif [[ -n $FRONTEND_BRANCH ]]; then
+	REMOTE_ARGS+=(--frontend-branch "$FRONTEND_BRANCH")
+fi
 qemu-img info --backing-chain "$BASE_IMAGE" > "$RUN_DIR/base-image.txt"
 sha256sum "$BASE_IMAGE" > "$RUN_DIR/base-image.sha256"
 sha256sum "$SCRIPT_DIR/run-host.sh" "$SCRIPT_DIR/run-checkout.sh" > "$RUN_DIR/host-scripts.sha256"
@@ -181,13 +219,9 @@ if ! vm_running; then
 	exit 1
 fi
 BOOT_READY=true
-INCOMING_DIR="pulse-e2e-incoming/$RUN_ID"
 printf -v INCOMING_COMMAND 'mkdir -p pulse-e2e-incoming && mkdir -- %q' "$INCOMING_DIR"
 timeout 10s ssh "${SSH_OPTIONS[@]}" "$SSH_HOST" "$INCOMING_COMMAND"
-timeout 120s scp "${SSH_OPTIONS[@]}" "$RUN_DIR/sandbox.bundle" "$SSH_HOST:$INCOMING_DIR/sandbox.bundle"
-REMOTE_ARGS=(--sandbox-bundle "$INCOMING_DIR/sandbox.bundle" --sandbox-commit "$SANDBOX_COMMIT"
-	--backend-branch "$BACKEND_BRANCH" --output-dir "pulse-e2e-results/$RUN_ID")
-[[ -z $FRONTEND_BRANCH ]] || REMOTE_ARGS+=(--frontend-branch "$FRONTEND_BRANCH")
+timeout 120s scp "${SSH_OPTIONS[@]}" "${BUNDLES[@]}" "$SSH_HOST:$INCOMING_DIR/"
 # Quote arguments for the guest's Bash login shell, never eval them locally.
 printf -v REMOTE_COMMAND '%q ' "${REMOTE_ARGS[@]}"
 RUN_STARTED=true

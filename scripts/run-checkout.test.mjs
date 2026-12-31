@@ -89,6 +89,37 @@ test('uses the exact committed bundle, excludes dirty files, and reuses prepared
   assert.equal(readFileSync(join(source, 'e2e/input.txt'), 'utf8'), 'uncommitted change')
 })
 
+test('forwards local application bundles as absolute paths across the sandbox checkout', nonRoot, t => {
+  const context = fixture(t)
+  const { home, run, bundle, commit } = context
+  writeFileSync(join(home, 'backend source.bundle'), readFileSync(bundle))
+  writeFileSync(join(home, 'frontend source.bundle'), readFileSync(bundle))
+  const result = run(['--backend-bundle', 'backend source.bundle', '--backend-commit', commit,
+    '--frontend-bundle', 'frontend source.bundle', '--frontend-commit', commit, '--output-dir', 'local-run'])
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.deepEqual(readFileSync(join(home, 'guest-args'), 'utf8').trim().split('\n'), [
+    '--backend-bundle', join(home, 'backend source.bundle'), '--backend-commit', commit,
+    '--output-dir', join(home, 'local-run/guest'),
+    '--frontend-bundle', join(home, 'frontend source.bundle'), '--frontend-commit', commit,
+  ])
+})
+
+test('rejects incomplete or conflicting application bundle options rather than falling back to GitHub', nonRoot, t => {
+  const { home, run, bundle, commit } = fixture(t)
+  for (const name of ['backend', 'frontend']) {
+    for (const args of [
+      [`--${name}-bundle`, bundle], [`--${name}-commit`, commit],
+      [`--${name}-bundle`, bundle, `--${name}-commit`, 'bad-commit'],
+      [`--${name}-branch`, 'master', `--${name}-bundle`, bundle, `--${name}-commit`, commit],
+      [`--${name}-bundle`, bundle, `--${name}-commit`, commit, `--${name}-branch`, 'master'],
+    ]) {
+      const result = run(args)
+      assert.equal(result.status, 2, result.stdout + result.stderr)
+    }
+  }
+  assert.equal(existsSync(join(home, 'guest-args')), false)
+})
+
 test('preserves guest failure status and logs while cleaning its checkout', nonRoot, t => {
   const { home, temporary, run } = fixture(t)
   const output = join(home, 'failed-run')

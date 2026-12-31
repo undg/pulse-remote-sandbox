@@ -4,8 +4,12 @@ set -euo pipefail
 
 SANDBOX_BUNDLE=
 SANDBOX_COMMIT=
-BACKEND_BRANCH=master
+BACKEND_BRANCH=
+BACKEND_BUNDLE=
+BACKEND_COMMIT=
 FRONTEND_BRANCH=
+FRONTEND_BUNDLE=
+FRONTEND_COMMIT=
 OUTPUT_DIR=
 
 show_help() {
@@ -19,13 +23,18 @@ An optional frontend override still installs that branch's locked dependencies.
 Options:
   --sandbox-bundle FILE   Local Git bundle supplied by the host (required)
   --sandbox-commit SHA    Exact committed test revision (required, full SHA)
-  --backend-branch NAME   Backend branch (default: master)
-  --frontend-branch NAME  Build this frontend branch instead of bundled assets
+  --backend-branch NAME   GitHub backend branch (default: master without a bundle)
+  --backend-bundle FILE   Host-provided backend bundle instead of GitHub
+  --backend-commit SHA    Exact backend bundle commit (required with bundle)
+  --frontend-branch NAME  GitHub frontend override instead of bundled assets
+  --frontend-bundle FILE  Host-provided frontend override bundle
+  --frontend-commit SHA   Exact frontend bundle commit (required with bundle)
   --output-dir DIR       New artifact directory (default: ~/pulse-e2e-results/run.*)
   -h, --help              Show this help
 
-Relative output paths resolve from the caller's directory. Artifacts survive
-failure; only this invocation's private sandbox checkout is removed on exit.
+Relative paths resolve from the caller's directory. Each component's bundle and
+branch options are mutually exclusive. Artifacts survive failure; only this
+invocation's private sandbox checkout is removed on exit.
 EOF
 }
 
@@ -41,12 +50,26 @@ while [[ $# -gt 0 ]]; do
 		--sandbox-bundle) require_value "$@"; SANDBOX_BUNDLE=$2; shift 2 ;;
 		--sandbox-commit) require_value "$@"; SANDBOX_COMMIT=$2; shift 2 ;;
 		--backend-branch) require_value "$@"; BACKEND_BRANCH=$2; shift 2 ;;
+		--backend-bundle) require_value "$@"; BACKEND_BUNDLE=$2; shift 2 ;;
+		--backend-commit) require_value "$@"; BACKEND_COMMIT=$2; shift 2 ;;
 		--frontend-branch) require_value "$@"; FRONTEND_BRANCH=$2; shift 2 ;;
+		--frontend-bundle) require_value "$@"; FRONTEND_BUNDLE=$2; shift 2 ;;
+		--frontend-commit) require_value "$@"; FRONTEND_COMMIT=$2; shift 2 ;;
 		--output-dir) require_value "$@"; OUTPUT_DIR=$2; shift 2 ;;
 		-h | --help) show_help; exit 0 ;;
 		*) printf 'Unknown argument: %s. Use --help.\n' "$1" >&2; exit 2 ;;
 	esac
 done
+
+bundle_path() {
+	local name=$1 bundle=$2 commit=$3 branch=$4
+	if [[ -z $bundle && -z $commit ]]; then return 0; fi
+	if [[ ! -f $bundle || ! $commit =~ ^[0-9a-f]{40}$ || -n $branch ]]; then
+		printf 'For %s, provide a bundle and full commit SHA, or a GitHub branch, not both.\n' "$name" >&2
+		exit 2
+	fi
+	realpath -e -- "$bundle"
+}
 
 cleanup() {
 	local status=$?
@@ -65,6 +88,8 @@ if [[ ! -f $SANDBOX_BUNDLE || ! $SANDBOX_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
 	exit 2
 fi
 SANDBOX_BUNDLE=$(realpath -e -- "$SANDBOX_BUNDLE")
+BACKEND_BUNDLE=$(bundle_path backend "$BACKEND_BUNDLE" "$BACKEND_COMMIT" "$BACKEND_BRANCH")
+FRONTEND_BUNDLE=$(bundle_path frontend "$FRONTEND_BUNDLE" "$FRONTEND_COMMIT" "$FRONTEND_BRANCH")
 if [[ -n $OUTPUT_DIR ]]; then
 	mkdir -p -- "$(dirname -- "$OUTPUT_DIR")"
 	# Refuse an existing directory, including an existing run's artifacts.
@@ -100,6 +125,15 @@ if [[ ! -f $CACHE_DIR/ready || ! -f $CACHE_DIR/node_modules/@playwright/test/cli
 fi
 cp -- "$CACHE_DIR/image-versions.txt" "$OUTPUT_DIR/image-versions.txt"
 ln -s -- "$CACHE_DIR/node_modules" node_modules
-ARGS=(--backend-branch "$BACKEND_BRANCH" --output-dir "$OUTPUT_DIR/guest")
-[[ -z $FRONTEND_BRANCH ]] || ARGS+=(--frontend-branch "$FRONTEND_BRANCH")
+if [[ -n $BACKEND_BUNDLE ]]; then
+	ARGS=(--backend-bundle "$BACKEND_BUNDLE" --backend-commit "$BACKEND_COMMIT")
+else
+	ARGS=(--backend-branch "${BACKEND_BRANCH:-master}")
+fi
+ARGS+=(--output-dir "$OUTPUT_DIR/guest")
+if [[ -n $FRONTEND_BUNDLE ]]; then
+	ARGS+=(--frontend-bundle "$FRONTEND_BUNDLE" --frontend-commit "$FRONTEND_COMMIT")
+elif [[ -n $FRONTEND_BRANCH ]]; then
+	ARGS+=(--frontend-branch "$FRONTEND_BRANCH")
+fi
 bash scripts/run-guest.sh "${ARGS[@]}"
